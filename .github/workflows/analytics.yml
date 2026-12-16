@@ -1,0 +1,79 @@
+name: Analytics
+
+on:
+  schedule:
+    # Run daily at 09:00 UTC (after the main sync at 08:00 UTC)
+    - cron: '0 9 * * *'
+  workflow_dispatch:   # Allow manual trigger from GitHub UI
+
+jobs:
+  rotation:
+    name: Rotation Classification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: analytics/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r analytics/requirements.txt
+        working-directory: analytics
+
+      - name: Run rotation classification
+        run: python rotation.py
+        working-directory: analytics
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+
+  eras:
+    name: Era Detection
+    runs-on: ubuntu-latest
+    # Run weekly on Mondays (not every day — PELT is relatively expensive and data changes slowly)
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && contains(github.event.schedule, '0 9 * * 1'))
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: analytics/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r analytics/requirements.txt
+        working-directory: analytics
+
+      - name: Run era detection
+        run: python eras.py
+        working-directory: analytics
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+
+  test:
+    name: Python Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: analytics/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r analytics/requirements.txt
+        working-directory: analytics
+
+      - name: Run tests
+        run: pytest tests/ -v
+        working-directory: analytics
