@@ -31,6 +31,9 @@ supabase/.temp/
 # Internal planning docs
 docs/superpowers/
 
+# Generated contact sheet (open locally, not committed)
+docs/artwork-compare.html
+
 # Misc
 *.log
 .vercel
