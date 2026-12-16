@@ -1,0 +1,6 @@
+<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg" fill="none">
+  <!-- Organic: curved crossbar like a quaver flag, flowing stem, natural note head -->
+  <path d="M16 4 Q15.7 13 16 22" stroke="#292923" stroke-width="2.0" stroke-linecap="round" fill="none"/>
+  <path d="M9 11.2 Q16 10.3 23 8.6" stroke="#292923" stroke-width="1.9" stroke-linecap="round" fill="none"/>
+  <ellipse cx="16" cy="25" rx="3.8" ry="2.5" transform="rotate(-25 16 25)" fill="#292923"/>
+</svg>

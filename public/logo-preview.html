@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Logo Preview — Tay Music DB</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  font-family: -apple-system, 'Helvetica Neue', Arial, sans-serif;
+  background: #F7F5EF;
+  color: #292923;
+  padding: 56px 48px;
+  min-height: 100vh;
+}
+h1 {
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  opacity: 0.4;
+  margin-bottom: 64px;
+}
+.variation {
+  margin-bottom: 72px;
+}
+.variation-name {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  margin-bottom: 4px;
+}
+.variation-desc {
+  font-size: 11px;
+  opacity: 0.45;
+  margin-bottom: 20px;
+  font-weight: 400;
+}
+.panels {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.panel {
+  display: flex;
+  flex-direction: column;
+}
+.panel-label {
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  opacity: 0.35;
+  margin-bottom: 8px;
+}
+.panel-bg {
+  padding: 20px 24px 16px;
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 24px;
+}
+.panel-bg.light {
+  background: #F7F5EF;
+  border: 1px solid rgba(41,41,35,0.14);
+}
+.panel-bg.dark {
+  background: #292923;
+}
+.size-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.size-num {
+  font-size: 8px;
+  letter-spacing: 0.04em;
+  opacity: 0.3;
+  font-variant-numeric: tabular-nums;
+}
+.panel-bg.dark .size-num {
+  color: #F7F5EF;
+}
+svg { display: block; }
+</style>
+</head>
+<body>
+<h1>Tay Music DB &mdash; Logo Variations</h1>
+<div id="root"></div>
+<script>
+const IVORY = '#F7F5EF';
+const NEAR_BLACK = '#292923';
+
+const marks = [
+  {
+    name: '1 — Editorial',
+    desc: 'Refined strokes · slightly angled crossbar suggests a note beam · small precise oval',
+    paths(c) {
+      return `
+        <line x1="16" y1="4" x2="16" y2="22" stroke="${c}" stroke-width="1.9" stroke-linecap="round"/>
+        <line x1="8.5" y1="10.4" x2="23.5" y2="9.3" stroke="${c}" stroke-width="1.7" stroke-linecap="round"/>
+        <ellipse cx="16" cy="25" rx="3.6" ry="2.4" transform="rotate(-20 16 25)" fill="${c}"/>
+      `;
+    }
+  },
+  {
+    name: '2 — Geometric',
+    desc: 'Bold precise strokes · square terminals · full horizontal crossbar · fuller note head',
+    paths(c) {
+      return `
+        <line x1="16" y1="4" x2="16" y2="22" stroke="${c}" stroke-width="2.4" stroke-linecap="square"/>
+        <line x1="7" y1="10" x2="25" y2="10" stroke="${c}" stroke-width="2.1" stroke-linecap="square"/>
+        <ellipse cx="16" cy="25.2" rx="4.1" ry="2.8" transform="rotate(-15 16 25.2)" fill="${c}"/>
+      `;
+    }
+  },
+  {
+    name: '3 — Organic',
+    desc: 'Curved crossbar like a quaver flag · subtly curved stem · generous tilted note head',
+    paths(c) {
+      return `
+        <path d="M16 4 Q15.7 13 16 22" stroke="${c}" stroke-width="2.0" stroke-linecap="round" fill="none"/>
+        <path d="M9 11.2 Q16 10.3 23 8.6" stroke="${c}" stroke-width="1.9" stroke-linecap="round" fill="none"/>
+        <ellipse cx="16" cy="25" rx="3.8" ry="2.5" transform="rotate(-25 16 25)" fill="${c}"/>
+      `;
+    }
+  }
+];
+
+const sizes = [16, 32, 64, 128, 256];
+
+function svg(mark, size, bg, fg) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
+    <rect width="32" height="32" fill="${bg}"/>
+    ${mark.paths(fg)}
+  </svg>`;
+}
+
+let html = '';
+for (const mark of marks) {
+  const lightCols = sizes.map(s => `
+    <div class="size-col">
+      ${svg(mark, s, IVORY, NEAR_BLACK)}
+      <div class="size-num">${s}</div>
+    </div>`).join('');
+
+  const darkCols = sizes.map(s => `
+    <div class="size-col">
+      ${svg(mark, s, NEAR_BLACK, IVORY)}
+      <div class="size-num">${s}</div>
+    </div>`).join('');
+
+  html += `
+    <div class="variation">
+      <div class="variation-name">${mark.name}</div>
+      <div class="variation-desc">${mark.desc}</div>
+      <div class="panels">
+        <div class="panel">
+          <div class="panel-label">Light</div>
+          <div class="panel-bg light">${lightCols}</div>
+        </div>
+        <div class="panel">
+          <div class="panel-label">Dark</div>
+          <div class="panel-bg dark">${darkCols}</div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+document.getElementById('root').innerHTML = html;
+</script>
+</body>
+</html>
