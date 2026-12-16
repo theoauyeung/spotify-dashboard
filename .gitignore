@@ -25,5 +25,11 @@ coverage/
 .DS_Store
 Thumbs.db
 
+# Supabase CLI temp files
+supabase/.temp/
+
+# Internal planning docs
+docs/superpowers/
+
 # Misc
 *.log

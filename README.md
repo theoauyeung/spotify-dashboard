@@ -1,117 +1,156 @@
 # The Listening Archive
 
-Personal music analytics dashboard powered by ListenBrainz, Supabase, and Next.js.
+A personal music analytics system built on ListenBrainz listening history (connected to Spotify). Tracks every play since December 14, 2026, runs ML models to detect listening patterns over time, and surfaces insights through a minimal web dashboard.
 
-## Setup
+## What it does
 
-### 1. Environment variables
+- **Continuous ingestion** — nightly sync from ListenBrainz API; one-time bulk import of Spotify Extended Streaming History
+- **Metadata enrichment** — artist photos (Wikimedia Commons via Wikidata), album artwork (Cover Art Archive), track durations (MusicBrainz) — all async, non-blocking
+- **Rotation detection** — classifies tracks/artists/albums as *New in Rotation* (recently discovered) or *Back in Rotation* (returning after a gap)
+- **Era detection** — PELT change-point detection on weekly artist distributions identifies distinct listening eras over time
+- **Calendar stats** — yearly / monthly / weekly breakdowns with period navigation, timezone-aware boundaries
+- **Monthly Issue** — a versioned snapshot of each month's listening: top artists/tracks/albums, rotation highlights, personal records
 
-Copy `.env.example` to `.env.local` and fill in the values:
+## Stack
 
-```
-LISTENBRAINZ_USERNAME=th3028
-LISTENBRAINZ_TOKEN=<your token>
-NEXT_PUBLIC_SUPABASE_URL=<your project URL>
-NEXT_PUBLIC_SUPABASE_ANON_KEY=<anon key>
-SUPABASE_SERVICE_ROLE_KEY=<service role key>
-```
-
-Never commit `.env.local`. The service role key must stay server-side only.
-
-### 2. Database migrations
-
-Run all migrations in order against your Supabase project. From the Supabase SQL editor or via CLI:
-
-```bash
-# Using Supabase CLI (after `supabase link --project-ref <ref>`)
-supabase db push
-```
-
-Or run each file manually:
-
-```
-supabase/migrations/001_core_tables.sql
-supabase/migrations/002_extended_tables.sql
-supabase/migrations/003_indexes.sql
-supabase/migrations/004_seed_config.sql
-supabase/migrations/005_functions.sql
-```
-
-### 3. Install and run
-
-```bash
-npm install
-npm run dev
-```
-
-The dashboard is at `http://localhost:3000`. It redirects to `/monthly` by default.
+| Layer | Tech |
+|---|---|
+| Frontend + API | Next.js 15, TypeScript, Vercel |
+| Database | Supabase (PostgreSQL) |
+| Data sources | ListenBrainz API, MusicBrainz, Cover Art Archive, Wikimedia Commons |
+| Analytics models | Python — ruptures (PELT), scipy, pandas |
+| Scheduling | Vercel Cron (nightly ingest) + GitHub Actions (daily rotation, weekly eras) |
 
 ---
 
-## Data ingestion
+## Project structure
 
-### ListenBrainz incremental sync
+```
+app/                    Next.js dashboard and all API routes
+  [period]/page.tsx     Dashboard UI (yearly/monthly/weekly)
+  api/
+    stats/              Period stats endpoints
+    rotation/           New/back in rotation
+    eras/               Musical eras
+    issues/             Monthly issue generation
+    sync/               Data ingestion triggers
+    config/             Settings management
 
-The nightly Vercel cron job (`0 8 * * *` UTC) hits `GET /api/sync/run` automatically.
+lib/
+  listenbrainz/         API client, incremental sync, bulk export, normalization
+  spotify/              Extended Streaming History import
+  musicbrainz/          Metadata enrichment (tracks, artists, artwork)
+  analytics/            Stats engine, period boundaries, entity summaries
+  config/               App settings and analytics config helpers
+  supabase/             DB client and type definitions
 
-To trigger a manual sync:
+analytics/              Python analytics layer
+  rotation.py           New/back in rotation classification
+  eras.py               PELT-based era detection
+  lib/                  Shared DB client and config helpers
+  tests/                pytest test suite
 
-```bash
-curl -X POST https://<your-domain>/api/sync/run
+tests/                  TypeScript (Vitest) test suite
+supabase/migrations/    PostgreSQL schema (5 migration files)
+.github/workflows/      GitHub Actions — rotation (daily), era detection (weekly)
 ```
 
-Or click **Sync Now** in the dashboard.
+---
+
+## Data pipeline
+
+### ListenBrainz sync (automated)
+
+Runs nightly via Vercel Cron at 08:00 UTC. Each run:
+1. Reads the last synced timestamp from `sync_log`
+2. Paginates `/listens` API for new plays
+3. Upserts to `listens` table (dedup by `listenbrainz_id`)
+4. Queues MusicBrainz enrichment for any new recording MBIDs
+
+Trigger manually: `POST /api/sync/run`
 
 ### ListenBrainz bulk export (first run)
 
-Triggers a full export of your listening history from ListenBrainz:
+Requests a full export archive from ListenBrainz, polls until ready, downloads and processes:
 
 ```bash
 curl -X POST https://<your-domain>/api/sync/export
 ```
 
-This polls until the export is ready (up to 30 minutes), downloads it, and upserts all rows.
-
 ### Spotify Extended Streaming History import
 
-1. Request your data from Spotify: Account → Privacy → Download your data → check "Extended streaming history" → confirm. Spotify emails a download link within 30 days.
-2. Unzip the archive. Look for files named `Streaming_History_Audio_*.json`.
-3. In the dashboard, use the **Spotify history JSON** file picker to upload all those files, then click **Import**.
-
-Or via API:
+1. Request your data at Spotify → Account → Privacy → Download your data (check "Extended streaming history") — Spotify emails a link within ~30 days
+2. Unzip and locate files named `Streaming_History_Audio_*.json`
+3. Upload via dashboard or API:
 
 ```bash
 curl -X POST https://<your-domain>/api/sync/spotify-import \
-  -F "files=@Streaming_History_Audio_2023.json" \
   -F "files=@Streaming_History_Audio_2024.json"
 ```
 
----
-
-## API endpoints
-
-| Endpoint | Method | Description |
-|---|---|---|
-| `/api/stats/[period]` | GET | Stats for `yearly`, `monthly`, or `weekly`. `?offset=N` navigates back N periods. |
-| `/api/stats/range` | GET | Stats for `?start=ISO&end=ISO` range. |
-| `/api/rotation/new` | GET | New in Rotation — tracks/artists discovered recently. |
-| `/api/rotation/back` | GET | Back in Rotation — entities returning after inactivity. |
-| `/api/eras` | GET/PATCH | Musical eras (PELT-detected). PATCH updates title/description. |
-| `/api/issues/[year]/[month]` | GET | Fetch latest Monthly Issue for a given month. |
-| `/api/issues/[year]/[month]/generate` | POST | Generate (or regenerate) a Monthly Issue. |
-| `/api/sync/run` | GET/POST | Trigger incremental ListenBrainz sync. |
-| `/api/sync/export` | POST | Trigger ListenBrainz bulk export. |
-| `/api/sync/spotify-import` | POST | Import Spotify Extended Streaming History. |
-| `/api/sync/status` | GET | Last 10 sync log entries. |
-| `/api/config` | GET/PUT | Read or update app settings and analytics config. |
+Spotify history spanning ≥ 3 months immediately unlocks rotation and era features (bypasses the cold-start waiting period).
 
 ---
 
-## Analytics (Python)
+## Analytics models
 
-The `analytics/` directory contains the Python analytics layer.
+### Rotation classification (`analytics/rotation.py`)
 
-### Setup
+Runs daily via GitHub Actions. For each entity type (track / artist / album):
+
+- **New in Rotation** — first listen within the past 45 days, ≥ 5 listens across ≥ 3 distinct days
+- **Back in Rotation** — gap of ≥ 30 days with no listens, then ≥ 3 listens across ≥ 2 days
+
+All thresholds live in the `analytics_config` table, not hardcoded.
+
+### Era detection (`analytics/eras.py`)
+
+Runs weekly via GitHub Actions. Pipeline:
+
+1. Build a weekly listening distribution vector (top-N artists, Laplace-smoothed)
+2. Run PELT (Pruned Exact Linear Time) change-point detection on Jensen-Shannon divergence between consecutive weeks
+3. Store detected eras with dominant artists and diversity score
+4. User-authored era titles are preserved across regenerations
+
+See `docs/pelt-and-jsd-explainer.md` for a detailed walkthrough of the algorithm.
+
+---
+
+## Setup
+
+### 1. Clone and install
+
+```bash
+git clone https://github.com/theoauyeung/spotify-dashboard.git
+cd spotify-dashboard
+npm install
+```
+
+### 2. Create a Supabase project
+
+Go to [supabase.com](https://supabase.com) → New project. Then run the migrations:
+
+```bash
+# Install Supabase CLI, then:
+supabase link --project-ref <your-project-ref>
+supabase db push --remote --yes
+```
+
+### 3. Environment variables
+
+Copy `.env.example` to `.env.local`:
+
+```
+LISTENBRAINZ_USERNAME=your_username
+LISTENBRAINZ_TOKEN=your_token
+NEXT_PUBLIC_SUPABASE_URL=https://xxxx.supabase.co
+NEXT_PUBLIC_SUPABASE_ANON_KEY=your_anon_key
+SUPABASE_SERVICE_ROLE_KEY=your_service_role_key
+```
+
+Your ListenBrainz token is at listenbrainz.org/profile/.
+
+### 4. Python analytics environment
 
 ```bash
 cd analytics
@@ -120,56 +159,61 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### Run manually
+### 5. GitHub Actions secrets
+
+Add these to your repo secrets (Settings → Secrets → Actions):
+
+- `NEXT_PUBLIC_SUPABASE_URL`
+- `SUPABASE_SERVICE_ROLE_KEY`
+
+### 6. Run locally
 
 ```bash
-# Rotation classification (new/back in rotation)
-python rotation.py
-
-# Era detection (Musical Eras via PELT)
-python eras.py
+npm run dev
 ```
-
-### Tests
-
-```bash
-pytest tests/ -v
-```
-
-GitHub Actions runs rotation daily at 09:00 UTC and era detection weekly on Mondays.
 
 ---
 
-## TypeScript tests
+## Running the models
 
 ```bash
-npm test          # watch mode
-npm run test:run  # single run
+cd analytics && source .venv/bin/activate
+
+# Rotation classification
+python rotation.py
+
+# Era detection
+python eras.py
+```
+
+---
+
+## Tests
+
+```bash
+# TypeScript tests
+npm run test:run
+
+# Python tests
+cd analytics && pytest tests/ -v
 ```
 
 ---
 
 ## Configuration
 
-All analytics thresholds are stored in the `analytics_config` table and editable via `PUT /api/config`:
+All analytics thresholds are stored in `analytics_config` and editable at runtime via `PUT /api/config`:
 
 ```json
 { "type": "config", "key": "cold_start.new_in_rotation_days", "value": 45 }
 ```
 
-Key settings:
+Key thresholds:
 
-| Key | Default | Description |
+| Key | Default | Meaning |
 |---|---|---|
 | `cold_start.new_in_rotation_days` | 45 | Days of LB history before New in Rotation unlocks |
 | `cold_start.back_in_rotation_days` | 60 | Days before Back in Rotation unlocks |
-| `cold_start.musical_eras_days` | 90 | Days before Musical Eras unlocks |
+| `cold_start.musical_eras_days` | 90 | Days before era detection unlocks |
 | `cold_start.spotify_history_min_months` | 3 | Spotify history span that bypasses all cold-start thresholds |
-| `monthly_issue.top_n` | 10 | Number of top artists/tracks/albums in Monthly Issue |
-| `timezone` (app_settings) | America/Los_Angeles | Configured via `PUT /api/config` with `type: "setting"` |
-
----
-
-## Deployment
-
-Deployed on Vercel. Set all env vars in the Vercel project dashboard. The cron job in `vercel.json` runs nightly at 08:00 UTC.
+| `monthly_issue.top_n` | 10 | Artists/tracks/albums shown in Monthly Issue |
