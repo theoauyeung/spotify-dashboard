@@ -4,6 +4,7 @@ import {
   isDeezerPlaceholder,
   scaleDeezerUrl,
 } from '@/lib/enrichment/deezer'
+import { scaleItunesUrl } from '@/lib/enrichment/itunes'
 
 describe('extractDeezerIdFromMB', () => {
   it('extracts Deezer ID from streaming URL relation', () => {
@@ -67,5 +68,19 @@ describe('scaleDeezerUrl', () => {
     const url = 'https://e-cdns-images.dzcdn.net/images/artist/abc123/56x56-000000-80-0-0.jpg'
     const result = scaleDeezerUrl(url)
     expect(result).toBe('https://e-cdns-images.dzcdn.net/images/artist/abc123/1000x1000-000000-80-0-0.jpg')
+  })
+})
+
+describe('itunes', () => {
+  it('scaleItunesUrl replaces 100x100bb.jpg with 1000x1000bb.jpg', () => {
+    const url = 'https://is1-ssl.mzstatic.com/image/thumb/Music/v4/abc/front.jpg/100x100bb.jpg'
+    expect(scaleItunesUrl(url)).toBe(
+      'https://is1-ssl.mzstatic.com/image/thumb/Music/v4/abc/front.jpg/1000x1000bb.jpg'
+    )
+  })
+
+  it('scaleItunesUrl leaves a URL that already has 1000x1000 unchanged', () => {
+    const url = 'https://is1-ssl.mzstatic.com/image/thumb/Music/v4/abc/front.jpg/1000x1000bb.jpg'
+    expect(scaleItunesUrl(url)).toBe(url)
   })
 })
