@@ -1,0 +1,108 @@
+import { startOfYear, endOfYear, startOfMonth, endOfMonth, startOfWeek, endOfWeek, addYears, addMonths, addWeeks, subYears, subMonths, subWeeks } from 'date-fns'
+import { toZonedTime, fromZonedTime } from 'date-fns-tz'
+
+export type PeriodType = 'year' | 'month' | 'week' | 'range'
+
+export interface Period {
+  type: PeriodType
+  start: Date   // UTC
+  end: Date     // UTC
+  label: string
+  isPartial: boolean
+  trackingStartDate: Date | null
+}
+
+const TRACKING_START = new Date('2026-12-14T00:00:00Z')
+const YEARLY_LAUNCH = new Date('2027-01-01T00:00:00Z')
+
+function toUTC(zonedDate: Date, timezone: string): Date {
+  return fromZonedTime(zonedDate, timezone)
+}
+
+function inZone(utcDate: Date, timezone: string): Date {
+  return toZonedTime(utcDate, timezone)
+}
+
+export function getCurrentYear(timezone: string, referenceDate = new Date()): Period {
+  const zoned = inZone(referenceDate, timezone)
+  const zonedStart = startOfYear(zoned)
+  const zonedEnd = endOfYear(zoned)
+  const start = toUTC(zonedStart, timezone)
+  const end = toUTC(zonedEnd, timezone)
+
+  const year = zonedStart.getFullYear()
+  const isBeforeLaunch = referenceDate < YEARLY_LAUNCH && year === 2027
+
+  return {
+    type: 'year',
+    start,
+    end,
+    label: String(year),
+    isPartial: start < TRACKING_START || isBeforeLaunch,
+    trackingStartDate: start < TRACKING_START ? TRACKING_START : null,
+  }
+}
+
+export function getCurrentMonth(timezone: string, referenceDate = new Date()): Period {
+  const zoned = inZone(referenceDate, timezone)
+  const zonedStart = startOfMonth(zoned)
+  const zonedEnd = endOfMonth(zoned)
+  const start = toUTC(zonedStart, timezone)
+  const end = toUTC(zonedEnd, timezone)
+
+  return {
+    type: 'month',
+    start,
+    end,
+    label: zonedStart.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: timezone }),
+    isPartial: start < TRACKING_START || end > new Date(),
+    trackingStartDate: start < TRACKING_START ? TRACKING_START : null,
+  }
+}
+
+export function getCurrentWeek(timezone: string, referenceDate = new Date()): Period {
+  const zoned = inZone(referenceDate, timezone)
+  const zonedStart = startOfWeek(zoned, { weekStartsOn: 1 }) // Monday
+  const zonedEnd = endOfWeek(zoned, { weekStartsOn: 1 })
+  const start = toUTC(zonedStart, timezone)
+  const end = toUTC(zonedEnd, timezone)
+
+  return {
+    type: 'week',
+    start,
+    end,
+    label: `Week of ${zonedStart.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: timezone })}`,
+    isPartial: start < TRACKING_START || end > new Date(),
+    trackingStartDate: start < TRACKING_START ? TRACKING_START : null,
+  }
+}
+
+export function navigatePeriod(period: Period, direction: 'prev' | 'next', timezone: string): Period {
+  const delta = direction === 'next' ? 1 : -1
+  let ref: Date
+
+  switch (period.type) {
+    case 'year':
+      ref = direction === 'next'
+        ? addYears(period.start, 1)
+        : subYears(period.start, 1)
+      return getCurrentYear(timezone, ref)
+    case 'month':
+      ref = direction === 'next'
+        ? addMonths(period.start, delta)
+        : subMonths(period.start, Math.abs(delta))
+      return getCurrentMonth(timezone, ref)
+    case 'week':
+      ref = direction === 'next'
+        ? addWeeks(period.start, delta)
+        : subWeeks(period.start, Math.abs(delta))
+      return getCurrentWeek(timezone, ref)
+    default:
+      return period
+  }
+}
+
+export function isYearlyComingSoon(timezone: string, referenceDate = new Date()): boolean {
+  const zoned = inZone(referenceDate, timezone)
+  return zoned.getFullYear() < 2027
+}

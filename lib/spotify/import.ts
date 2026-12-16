@@ -30,7 +30,7 @@ function normalizeSpotifyRecord(record: SpotifyHistoryRecord): ListenInsert | nu
     artist_mbid: null,
     spotify_track_id: spotifyTrackId,
     source: 'spotify_history',
-    raw_data: record as unknown as Record<string, unknown>,
+    raw_data: record as unknown as import('@/lib/supabase/types').Json,
   }
 }
 
