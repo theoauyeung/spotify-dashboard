@@ -32,7 +32,7 @@ async function main() {
   if (!artists?.length) { console.log('No artists found'); return }
 
   console.log(`Upgrading ${artists.length} artists…\n`)
-  let upgraded = 0, skipped = 0, failed = 0
+  let upgraded = 0, skipped = 0, notFound = 0, failed = 0
 
   for (const artist of artists) {
     if (artist.photo_source === 'manual') {
@@ -60,7 +60,7 @@ async function main() {
     const deezer = await getDeezerArtistPhoto(artist.artist_name, mbRelations)
     if (!deezer) {
       process.stdout.write(`no Deezer result\n`)
-      failed++
+      notFound++
       continue
     }
 
@@ -75,7 +75,7 @@ async function main() {
     }
 
     const attribution = `${deezer.attribution} — ${deezer.deezerArtistUrl}`
-    await db.from('artists').update({
+    const { error: artistErr } = await db.from('artists').update({
       photo_url: deezer.photoUrl,
       photo_source: 'deezer',
       photo_attribution: attribution,
@@ -83,7 +83,13 @@ async function main() {
       enriched_at: new Date().toISOString(),
     }).eq('artist_mbid', artist.artist_mbid)
 
-    await db.from('artwork_sources').upsert({
+    if (artistErr) {
+      process.stdout.write(`✗ DB error: ${artistErr.message}\n`)
+      failed++
+      continue
+    }
+
+    const { error: sourcesErr } = await db.from('artwork_sources').upsert({
       entity_type: 'artist',
       entity_id: artist.artist_mbid,
       provider: 'deezer',
@@ -96,11 +102,16 @@ async function main() {
       verified_at: new Date().toISOString(),
     }, { onConflict: 'entity_type,entity_id,provider' })
 
+    if (sourcesErr) {
+      process.stdout.write(`⚠ artwork_sources write failed: ${sourcesErr.message}\n`)
+      // still count as upgraded since the main row was written
+    }
+
     process.stdout.write(`✓ ${deezer.confidence}\n`)
     upgraded++
   }
 
-  console.log(`\nDone: ${upgraded} upgraded, ${skipped} skipped, ${failed} no Deezer result`)
+  console.log(`\nDone: ${upgraded} upgraded, ${skipped} skipped, ${notFound} no Deezer result, ${failed} DB errors`)
 }
 
 main().catch(err => { console.error(err); process.exit(1) })
