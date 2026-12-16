@@ -1,6 +1,15 @@
-<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg" fill="none">
-  <!-- Editorial: thin strokes, slightly angled crossbar, elegant oval note head -->
-  <line x1="16" y1="4" x2="16" y2="22" stroke="#292923" stroke-width="1.9" stroke-linecap="round"/>
-  <line x1="8.5" y1="10.4" x2="23.5" y2="9.3" stroke="#292923" stroke-width="1.7" stroke-linecap="round"/>
-  <ellipse cx="16" cy="25" rx="3.6" ry="2.4" transform="rotate(-20 16 25)" fill="#292923"/>
+<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+  <!-- V1: Solid — near-black sleeve and record, ivory outline separates them -->
+  <rect width="100" height="100" fill="#F7F5EF"/>
+  <!-- Vinyl record behind sleeve -->
+  <circle cx="62" cy="50" r="28" fill="#292923"/>
+  <!-- Grooves on exposed vinyl portion -->
+  <circle cx="62" cy="50" r="24.5" fill="none" stroke="#F7F5EF" stroke-width="0.6"/>
+  <circle cx="62" cy="50" r="21" fill="none" stroke="#F7F5EF" stroke-width="0.9"/>
+  <!-- Center hole -->
+  <circle cx="62" cy="50" r="2.5" fill="#F7F5EF"/>
+  <!-- Album sleeve in front -->
+  <rect x="10" y="19" width="60" height="62" fill="#292923"/>
+  <!-- Thin ivory outline separates sleeve from vinyl -->
+  <rect x="10" y="19" width="60" height="62" fill="none" stroke="#F7F5EF" stroke-width="1.5"/>
 </svg>

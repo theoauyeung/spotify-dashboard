@@ -34,17 +34,12 @@ h1 {
 .variation-desc {
   font-size: 11px;
   opacity: 0.45;
-  margin-bottom: 20px;
-  font-weight: 400;
+  margin-bottom: 24px;
 }
 .panels {
   display: flex;
   flex-direction: column;
   gap: 12px;
-}
-.panel {
-  display: flex;
-  flex-direction: column;
 }
 .panel-label {
   font-size: 9px;
@@ -78,9 +73,7 @@ h1 {
   opacity: 0.3;
   font-variant-numeric: tabular-nums;
 }
-.panel-bg.dark .size-num {
-  color: #F7F5EF;
-}
+.panel-bg.dark .size-num { color: #F7F5EF; }
 svg { display: block; }
 </style>
 </head>
@@ -89,50 +82,66 @@ svg { display: block; }
 <div id="root"></div>
 <script>
 const IVORY = '#F7F5EF';
-const NEAR_BLACK = '#292923';
+const DARK  = '#292923';
 
+/* Each mark fn returns SVG inner markup for a given foreground/background pair */
 const marks = [
   {
-    name: '1 — Editorial',
-    desc: 'Refined strokes · slightly angled crossbar suggests a note beam · small precise oval',
-    paths(c) {
+    name: '1 — Solid',
+    desc: 'Near-black sleeve and record · ivory outline separates the two elements',
+    build(bg, fg) {
+      const ivory = bg === DARK ? DARK : IVORY;
+      const dark  = bg === DARK ? IVORY : DARK;
       return `
-        <line x1="16" y1="4" x2="16" y2="22" stroke="${c}" stroke-width="1.9" stroke-linecap="round"/>
-        <line x1="8.5" y1="10.4" x2="23.5" y2="9.3" stroke="${c}" stroke-width="1.7" stroke-linecap="round"/>
-        <ellipse cx="16" cy="25" rx="3.6" ry="2.4" transform="rotate(-20 16 25)" fill="${c}"/>
+        <circle cx="62" cy="50" r="28" fill="${dark}"/>
+        <circle cx="62" cy="50" r="24.5" fill="none" stroke="${ivory}" stroke-width="0.6"/>
+        <circle cx="62" cy="50" r="21"   fill="none" stroke="${ivory}" stroke-width="0.9"/>
+        <circle cx="62" cy="50" r="2.5"  fill="${ivory}"/>
+        <rect x="10" y="19" width="60" height="62" fill="${dark}"/>
+        <rect x="10" y="19" width="60" height="62" fill="none" stroke="${ivory}" stroke-width="1.5"/>
       `;
     }
   },
   {
-    name: '2 — Geometric',
-    desc: 'Bold precise strokes · square terminals · full horizontal crossbar · fuller note head',
-    paths(c) {
+    name: '2 — Outline',
+    desc: 'Ivory sleeve with near-black outline · solid near-black vinyl · priority variation',
+    build(bg, fg) {
+      const ivory = bg === DARK ? DARK : IVORY;
+      const dark  = bg === DARK ? IVORY : DARK;
       return `
-        <line x1="16" y1="4" x2="16" y2="22" stroke="${c}" stroke-width="2.4" stroke-linecap="square"/>
-        <line x1="7" y1="10" x2="25" y2="10" stroke="${c}" stroke-width="2.1" stroke-linecap="square"/>
-        <ellipse cx="16" cy="25.2" rx="4.1" ry="2.8" transform="rotate(-15 16 25.2)" fill="${c}"/>
+        <circle cx="62" cy="50" r="28"  fill="${dark}"/>
+        <circle cx="62" cy="50" r="21"  fill="none" stroke="${ivory}" stroke-width="0.9"/>
+        <circle cx="62" cy="50" r="2.5" fill="${ivory}"/>
+        <rect x="10" y="19" width="60" height="62" fill="${ivory}"/>
+        <rect x="10" y="19" width="60" height="62" fill="none" stroke="${dark}" stroke-width="1.5"/>
       `;
     }
   },
   {
-    name: '3 — Organic',
-    desc: 'Curved crossbar like a quaver flag · subtly curved stem · generous tilted note head',
-    paths(c) {
+    name: '3 — Record Label',
+    desc: 'Solid sleeve with restrained inset border · three subtle grooves on exposed vinyl',
+    build(bg, fg) {
+      const ivory = bg === DARK ? DARK : IVORY;
+      const dark  = bg === DARK ? IVORY : DARK;
       return `
-        <path d="M16 4 Q15.7 13 16 22" stroke="${c}" stroke-width="2.0" stroke-linecap="round" fill="none"/>
-        <path d="M9 11.2 Q16 10.3 23 8.6" stroke="${c}" stroke-width="1.9" stroke-linecap="round" fill="none"/>
-        <ellipse cx="16" cy="25" rx="3.8" ry="2.5" transform="rotate(-25 16 25)" fill="${c}"/>
+        <circle cx="62" cy="50" r="28"   fill="${dark}"/>
+        <circle cx="62" cy="50" r="24.5" fill="none" stroke="${ivory}" stroke-width="0.5"/>
+        <circle cx="62" cy="50" r="21"   fill="none" stroke="${ivory}" stroke-width="0.5"/>
+        <circle cx="62" cy="50" r="17"   fill="none" stroke="${ivory}" stroke-width="0.5"/>
+        <circle cx="62" cy="50" r="2.5"  fill="${ivory}"/>
+        <rect x="10" y="19" width="60" height="62" fill="${dark}"/>
+        <rect x="14" y="23" width="52" height="54" fill="none" stroke="${ivory}" stroke-width="0.75"/>
       `;
     }
   }
 ];
 
-const sizes = [16, 32, 64, 128, 256];
+const sizes = [16, 32, 64, 128];
 
-function svg(mark, size, bg, fg) {
-  return `<svg width="${size}" height="${size}" viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
-    <rect width="32" height="32" fill="${bg}"/>
-    ${mark.paths(fg)}
+function makeSVG(mark, size, bg) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+    <rect width="100" height="100" fill="${bg}"/>
+    ${mark.build(bg)}
   </svg>`;
 }
 
@@ -140,13 +149,13 @@ let html = '';
 for (const mark of marks) {
   const lightCols = sizes.map(s => `
     <div class="size-col">
-      ${svg(mark, s, IVORY, NEAR_BLACK)}
+      ${makeSVG(mark, s, IVORY)}
       <div class="size-num">${s}</div>
     </div>`).join('');
 
   const darkCols = sizes.map(s => `
     <div class="size-col">
-      ${svg(mark, s, NEAR_BLACK, IVORY)}
+      ${makeSVG(mark, s, DARK)}
       <div class="size-num">${s}</div>
     </div>`).join('');
 
@@ -155,11 +164,11 @@ for (const mark of marks) {
       <div class="variation-name">${mark.name}</div>
       <div class="variation-desc">${mark.desc}</div>
       <div class="panels">
-        <div class="panel">
+        <div>
           <div class="panel-label">Light</div>
           <div class="panel-bg light">${lightCols}</div>
         </div>
-        <div class="panel">
+        <div>
           <div class="panel-label">Dark</div>
           <div class="panel-bg dark">${darkCols}</div>
         </div>

@@ -1,6 +1,16 @@
-<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg" fill="none">
-  <!-- Organic: curved crossbar like a quaver flag, flowing stem, natural note head -->
-  <path d="M16 4 Q15.7 13 16 22" stroke="#292923" stroke-width="2.0" stroke-linecap="round" fill="none"/>
-  <path d="M9 11.2 Q16 10.3 23 8.6" stroke="#292923" stroke-width="1.9" stroke-linecap="round" fill="none"/>
-  <ellipse cx="16" cy="25" rx="3.8" ry="2.5" transform="rotate(-25 16 25)" fill="#292923"/>
+<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+  <!-- V3: Record label — solid sleeve with restrained inset border, three subtle grooves -->
+  <rect width="100" height="100" fill="#F7F5EF"/>
+  <!-- Vinyl record behind sleeve — solid near-black -->
+  <circle cx="62" cy="50" r="28" fill="#292923"/>
+  <!-- Three groove rings on exposed vinyl -->
+  <circle cx="62" cy="50" r="24.5" fill="none" stroke="#F7F5EF" stroke-width="0.5"/>
+  <circle cx="62" cy="50" r="21" fill="none" stroke="#F7F5EF" stroke-width="0.5"/>
+  <circle cx="62" cy="50" r="17" fill="none" stroke="#F7F5EF" stroke-width="0.5"/>
+  <!-- Center hole -->
+  <circle cx="62" cy="50" r="2.5" fill="#F7F5EF"/>
+  <!-- Album sleeve in front — solid near-black -->
+  <rect x="10" y="19" width="60" height="62" fill="#292923"/>
+  <!-- Restrained inset border -->
+  <rect x="14" y="23" width="52" height="54" fill="none" stroke="#F7F5EF" stroke-width="0.75"/>
 </svg>

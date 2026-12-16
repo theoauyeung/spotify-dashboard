@@ -1,6 +1,13 @@
-<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg" fill="none">
-  <!-- Geometric: bold strokes, square terminals, perfectly horizontal crossbar -->
-  <line x1="16" y1="4" x2="16" y2="22" stroke="#292923" stroke-width="2.4" stroke-linecap="square"/>
-  <line x1="7" y1="10" x2="25" y2="10" stroke="#292923" stroke-width="2.1" stroke-linecap="square"/>
-  <ellipse cx="16" cy="25.2" rx="4.1" ry="2.8" transform="rotate(-15 16 25.2)" fill="#292923"/>
+<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+  <!-- V2: Outline (priority) — ivory sleeve with near-black outline, solid near-black vinyl -->
+  <rect width="100" height="100" fill="#F7F5EF"/>
+  <!-- Vinyl record behind sleeve — solid near-black -->
+  <circle cx="62" cy="50" r="28" fill="#292923"/>
+  <!-- Single groove ring, visible only on exposed portion -->
+  <circle cx="62" cy="50" r="21" fill="none" stroke="#F7F5EF" stroke-width="0.9"/>
+  <!-- Center hole -->
+  <circle cx="62" cy="50" r="2.5" fill="#F7F5EF"/>
+  <!-- Album sleeve in front — ivory fill, near-black stroke -->
+  <rect x="10" y="19" width="60" height="62" fill="#F7F5EF"/>
+  <rect x="10" y="19" width="60" height="62" fill="none" stroke="#292923" stroke-width="1.5"/>
 </svg>
