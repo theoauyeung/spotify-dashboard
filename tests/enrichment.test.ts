@@ -1,10 +1,11 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
   extractDeezerIdFromMB,
   isDeezerPlaceholder,
   scaleDeezerUrl,
 } from '@/lib/enrichment/deezer'
 import { scaleItunesUrl } from '@/lib/enrichment/itunes'
+import { checkImageUrl } from '@/scripts/workers/enrich'
 
 describe('extractDeezerIdFromMB', () => {
   it('extracts Deezer ID from streaming URL relation', () => {
@@ -68,6 +69,25 @@ describe('scaleDeezerUrl', () => {
     const url = 'https://e-cdns-images.dzcdn.net/images/artist/abc123/56x56-000000-80-0-0.jpg'
     const result = scaleDeezerUrl(url)
     expect(result).toBe('https://e-cdns-images.dzcdn.net/images/artist/abc123/1000x1000-000000-80-0-0.jpg')
+  })
+})
+
+describe('checkImageUrl', () => {
+  let originalFetch: typeof globalThis.fetch
+
+  beforeEach(() => {
+    originalFetch = globalThis.fetch
+  })
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+    vi.restoreAllMocks()
+  })
+
+  it('returns "broken" when HEAD returns 404', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValueOnce({ status: 404 } as Response)
+    const result = await checkImageUrl('https://example.com/image.jpg')
+    expect(result).toBe('broken')
   })
 })
 

@@ -327,6 +327,180 @@ async function processAlbum(db: DB, entityId: string): Promise<void> {
   }
 }
 
+// ─── Broken-URL detection ─────────────────────────────────────────────────────
+
+/**
+ * Check whether a URL is permanently broken, temporarily unavailable, or fine.
+ * HEAD first; falls back to GET with Range if HEAD returns 405.
+ * Returns 'broken' only on permanent failures (404/410).
+ * Returns 'temporary' on 5xx or network timeout.
+ * Returns 'ok' on 200/206.
+ */
+export async function checkImageUrl(url: string): Promise<'ok' | 'broken' | 'temporary'> {
+  try {
+    let res = await fetch(url, {
+      method: 'HEAD',
+      headers: { 'User-Agent': UA },
+      signal: AbortSignal.timeout(8000),
+    })
+    if (res.status === 405) {
+      res = await fetch(url, {
+        method: 'GET',
+        headers: { 'User-Agent': UA, Range: 'bytes=0-0' },
+        signal: AbortSignal.timeout(8000),
+      })
+    }
+    if (res.status === 404 || res.status === 410) return 'broken'
+    if (res.status >= 500) return 'temporary'
+    return 'ok'
+  } catch {
+    return 'temporary'  // Network error or timeout — don't mark broken
+  }
+}
+
+/** Returns true for permanently unavailable URLs (404/410, not 5xx/timeout). */
+async function isUrlBroken(url: string): Promise<boolean> {
+  const result = await checkImageUrl(url)
+  return result === 'broken'
+}
+
+/**
+ * Staggered broken-URL health check.
+ * Checks the oldest-checked 20% of artists and albums per run.
+ * Marks image_broken=true on permanent failures, re-enqueues enrichment.
+ * Skips manual overrides.
+ */
+async function checkBrokenImages(db: DB, artistBatch = 6, albumBatch = 8): Promise<void> {
+  console.log('\n── Broken-image check ──────────────────────────────────────────')
+
+  // Artists
+  const { data: artists } = await db
+    .from('artists')
+    .select('artist_mbid, photo_url, photo_source')
+    .not('photo_url', 'is', null)
+    .neq('photo_source', 'manual')
+    .order('image_last_checked_at', { ascending: true, nullsFirst: true })
+    .limit(artistBatch)
+
+  for (const artist of artists ?? []) {
+    if (!artist.photo_url) continue
+    const broken = await isUrlBroken(artist.photo_url)
+    await db.from('artists').update({
+      image_broken: broken,
+      image_last_checked_at: new Date().toISOString(),
+    }).eq('artist_mbid', artist.artist_mbid)
+
+    if (broken) {
+      console.log(`  ✗ Broken artist photo: ${artist.artist_mbid}`)
+      await db.from('enrichment_jobs').upsert({
+        entity_type: 'artist',
+        entity_id: artist.artist_mbid,
+        priority: 15,
+        status: 'pending',
+        next_retry_at: new Date().toISOString(),
+      }, { onConflict: 'entity_type,entity_id' })
+    }
+  }
+
+  // Albums
+  const { data: albums } = await db
+    .from('albums')
+    .select('release_group_mbid, artwork_url, artwork_source')
+    .not('artwork_url', 'is', null)
+    .neq('artwork_source', 'manual')
+    .order('image_last_checked_at', { ascending: true, nullsFirst: true })
+    .limit(albumBatch)
+
+  for (const album of albums ?? []) {
+    if (!album.artwork_url) continue
+    const broken = await isUrlBroken(album.artwork_url)
+    await db.from('albums').update({
+      image_broken: broken,
+      image_last_checked_at: new Date().toISOString(),
+    }).eq('release_group_mbid', album.release_group_mbid)
+
+    if (broken) {
+      console.log(`  ✗ Broken album art: ${album.release_group_mbid}`)
+      await db.from('enrichment_jobs').upsert({
+        entity_type: 'album',
+        entity_id: album.release_group_mbid,
+        priority: 25,
+        status: 'pending',
+        next_retry_at: new Date().toISOString(),
+      }, { onConflict: 'entity_type,entity_id' })
+    }
+  }
+
+  console.log(`  Checked ${(artists ?? []).length} artists, ${(albums ?? []).length} albums`)
+}
+
+async function printCoverageReport(db: DB): Promise<void> {
+  console.log('\n╔══════════════════════════════════════════════════════════╗')
+  console.log('║                  Artwork Coverage Report                 ║')
+  console.log('╚══════════════════════════════════════════════════════════╝')
+
+  const [
+    { count: totalArtists },
+    { count: artistsWithPhoto },
+    { count: brokenArtists },
+    { data: artistsBySrc },
+  ] = await Promise.all([
+    db.from('artists').select('*', { count: 'exact', head: true }),
+    db.from('artists').select('*', { count: 'exact', head: true }).not('photo_url', 'is', null),
+    db.from('artists').select('*', { count: 'exact', head: true }).eq('image_broken', true),
+    db.from('artists').select('photo_source').not('photo_url', 'is', null),
+  ])
+
+  const [
+    { count: totalAlbums },
+    { count: albumsWithArt },
+    { count: brokenAlbums },
+    { data: albumsBySrc },
+  ] = await Promise.all([
+    db.from('albums').select('*', { count: 'exact', head: true }),
+    db.from('albums').select('*', { count: 'exact', head: true }).not('artwork_url', 'is', null),
+    db.from('albums').select('*', { count: 'exact', head: true }).eq('image_broken', true),
+    db.from('albums').select('artwork_source').not('artwork_url', 'is', null),
+  ])
+
+  const { count: totalTracks } = await db.from('tracks').select('*', { count: 'exact', head: true })
+
+  // Source breakdown
+  const artistSrcCount: Record<string, number> = {}
+  for (const r of artistsBySrc ?? []) {
+    const src = r.photo_source ?? 'unknown'
+    artistSrcCount[src] = (artistSrcCount[src] ?? 0) + 1
+  }
+  const albumSrcCount: Record<string, number> = {}
+  for (const r of albumsBySrc ?? []) {
+    const src = r.artwork_source ?? 'unknown'
+    albumSrcCount[src] = (albumSrcCount[src] ?? 0) + 1
+  }
+
+  const ap = totalArtists ? Math.round((artistsWithPhoto ?? 0) / totalArtists * 100) : 0
+  const alp = totalAlbums ? Math.round((albumsWithArt ?? 0) / totalAlbums * 100) : 0
+
+  console.log(`\n  Artists:     ${artistsWithPhoto}/${totalArtists} with photo (${ap}%)`)
+  for (const [src, n] of Object.entries(artistSrcCount).sort((a, b) => b[1] - a[1])) {
+    console.log(`    ${src.padEnd(20)} ${n}`)
+  }
+  console.log(`  Broken artist photos: ${brokenArtists}`)
+
+  console.log(`\n  Albums:      ${albumsWithArt}/${totalAlbums} with art (${alp}%)`)
+  for (const [src, n] of Object.entries(albumSrcCount).sort((a, b) => b[1] - a[1])) {
+    console.log(`    ${src.padEnd(20)} ${n}`)
+  }
+  console.log(`  Broken album art: ${brokenAlbums}`)
+
+  console.log(`\n  Tracks:      ${totalTracks} total`)
+
+  const { count: pendingJobs } = await db
+    .from('enrichment_jobs')
+    .select('*', { count: 'exact', head: true })
+    .in('status', ['pending', 'processing'])
+  console.log(`  Pending enrichment jobs: ${pendingJobs}`)
+}
+
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
 async function main() {
@@ -407,6 +581,9 @@ async function main() {
   }
 
   console.log(`\nEnrichment complete: ${succeeded} succeeded, ${failed} failed`)
+
+  await checkBrokenImages(db)
+  await printCoverageReport(db)
 }
 
 main().catch(err => {
