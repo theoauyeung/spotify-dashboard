@@ -1,16 +1,9 @@
 <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
-  <!-- V3: Record label — solid sleeve with restrained inset border, three subtle grooves -->
+  <!-- V3: Record Label — solid sleeve, inset border, uppercase T, medium weight -->
   <rect width="100" height="100" fill="#F7F5EF"/>
-  <!-- Vinyl record behind sleeve — solid near-black -->
-  <circle cx="62" cy="50" r="28" fill="#292923"/>
-  <!-- Three groove rings on exposed vinyl -->
-  <circle cx="62" cy="50" r="24.5" fill="none" stroke="#F7F5EF" stroke-width="0.5"/>
-  <circle cx="62" cy="50" r="21" fill="none" stroke="#F7F5EF" stroke-width="0.5"/>
-  <circle cx="62" cy="50" r="17" fill="none" stroke="#F7F5EF" stroke-width="0.5"/>
-  <!-- Center hole -->
-  <circle cx="62" cy="50" r="2.5" fill="#F7F5EF"/>
-  <!-- Album sleeve in front — solid near-black -->
-  <rect x="10" y="19" width="60" height="62" fill="#292923"/>
-  <!-- Restrained inset border -->
-  <rect x="14" y="23" width="52" height="54" fill="none" stroke="#F7F5EF" stroke-width="0.75"/>
+  <circle cx="63" cy="50" r="27" fill="#292923"/>
+  <circle cx="63" cy="50" r="19" fill="none" stroke="#F7F5EF" stroke-width="1.5"/>
+  <rect x="10" y="20" width="57" height="60" fill="#292923" stroke="#F7F5EF" stroke-width="2"/>
+  <rect x="18" y="28" width="41" height="44" fill="none" stroke="#F7F5EF" stroke-width="1.2"/>
+  <path d="M28 39 H49 M38.5 39 V62" fill="none" stroke="#F7F5EF" stroke-width="3.8" stroke-linecap="butt"/>
 </svg>

@@ -19,10 +19,25 @@ h1 {
   letter-spacing: 0.14em;
   text-transform: uppercase;
   opacity: 0.4;
+  margin-bottom: 8px;
+}
+.subtitle {
+  font-size: 11px;
+  opacity: 0.45;
   margin-bottom: 64px;
 }
+.section-label {
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  opacity: 0.3;
+  margin-bottom: 32px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(41,41,35,0.1);
+}
 .variation {
-  margin-bottom: 72px;
+  margin-bottom: 56px;
 }
 .variation-name {
   font-size: 11px;
@@ -34,12 +49,12 @@ h1 {
 .variation-desc {
   font-size: 11px;
   opacity: 0.45;
-  margin-bottom: 24px;
+  margin-bottom: 20px;
 }
 .panels {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 .panel-label {
   font-size: 9px;
@@ -54,19 +69,9 @@ h1 {
   align-items: flex-end;
   gap: 24px;
 }
-.panel-bg.light {
-  background: #F7F5EF;
-  border: 1px solid rgba(41,41,35,0.14);
-}
-.panel-bg.dark {
-  background: #292923;
-}
-.size-col {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-}
+.panel-bg.light { background: #F7F5EF; border: 1px solid rgba(41,41,35,0.14); }
+.panel-bg.dark  { background: #292923; }
+.size-col { display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .size-num {
   font-size: 8px;
   letter-spacing: 0.04em;
@@ -75,94 +80,69 @@ h1 {
 }
 .panel-bg.dark .size-num { color: #F7F5EF; }
 svg { display: block; }
+.divider { margin: 64px 0 48px; border: none; border-top: 1px solid rgba(41,41,35,0.1); }
 </style>
 </head>
 <body>
-<h1>Tay Music DB &mdash; Logo Variations</h1>
+<h1>Tay Music DB &mdash; Record Sleeve Emblem</h1>
+<p class="subtitle">Variation 3 · Record Label · T weight study</p>
+
 <div id="root"></div>
+
 <script>
 const IVORY = '#F7F5EF';
 const DARK  = '#292923';
 
-/* Each mark fn returns SVG inner markup for a given foreground/background pair */
-const marks = [
-  {
-    name: '1 — Solid',
-    desc: 'Near-black sleeve and record · ivory outline separates the two elements',
-    build(bg, fg) {
-      const ivory = bg === DARK ? DARK : IVORY;
-      const dark  = bg === DARK ? IVORY : DARK;
-      return `
-        <circle cx="62" cy="50" r="28" fill="${dark}"/>
-        <circle cx="62" cy="50" r="24.5" fill="none" stroke="${ivory}" stroke-width="0.6"/>
-        <circle cx="62" cy="50" r="21"   fill="none" stroke="${ivory}" stroke-width="0.9"/>
-        <circle cx="62" cy="50" r="2.5"  fill="${ivory}"/>
-        <rect x="10" y="19" width="60" height="62" fill="${dark}"/>
-        <rect x="10" y="19" width="60" height="62" fill="none" stroke="${ivory}" stroke-width="1.5"/>
-      `;
-    }
-  },
-  {
-    name: '2 — Outline',
-    desc: 'Ivory sleeve with near-black outline · solid near-black vinyl · priority variation',
-    build(bg, fg) {
-      const ivory = bg === DARK ? DARK : IVORY;
-      const dark  = bg === DARK ? IVORY : DARK;
-      return `
-        <circle cx="62" cy="50" r="28"  fill="${dark}"/>
-        <circle cx="62" cy="50" r="21"  fill="none" stroke="${ivory}" stroke-width="0.9"/>
-        <circle cx="62" cy="50" r="2.5" fill="${ivory}"/>
-        <rect x="10" y="19" width="60" height="62" fill="${ivory}"/>
-        <rect x="10" y="19" width="60" height="62" fill="none" stroke="${dark}" stroke-width="1.5"/>
-      `;
-    }
-  },
-  {
-    name: '3 — Record Label',
-    desc: 'Solid sleeve with restrained inset border · three subtle grooves on exposed vinyl',
-    build(bg, fg) {
-      const ivory = bg === DARK ? DARK : IVORY;
-      const dark  = bg === DARK ? IVORY : DARK;
-      return `
-        <circle cx="62" cy="50" r="28"   fill="${dark}"/>
-        <circle cx="62" cy="50" r="24.5" fill="none" stroke="${ivory}" stroke-width="0.5"/>
-        <circle cx="62" cy="50" r="21"   fill="none" stroke="${ivory}" stroke-width="0.5"/>
-        <circle cx="62" cy="50" r="17"   fill="none" stroke="${ivory}" stroke-width="0.5"/>
-        <circle cx="62" cy="50" r="2.5"  fill="${ivory}"/>
-        <rect x="10" y="19" width="60" height="62" fill="${dark}"/>
-        <rect x="14" y="23" width="52" height="54" fill="none" stroke="${ivory}" stroke-width="0.75"/>
-      `;
-    }
-  }
-];
+function mark(bg, tWeight, insetBorder = true) {
+  const ink   = bg === DARK ? IVORY : DARK;
+  const paper = bg;
 
-const sizes = [16, 32, 64, 128];
+  const border = insetBorder
+    ? `<rect x="18" y="28" width="41" height="44" fill="none" stroke="${paper}" stroke-width="1.2"/>`
+    : '';
 
-function makeSVG(mark, size, bg) {
+  return `
+    <circle cx="63" cy="50" r="27" fill="${ink}"/>
+    <circle cx="63" cy="50" r="19" fill="none" stroke="${paper}" stroke-width="1.5"/>
+    <rect x="10" y="20" width="57" height="60" fill="${ink}" stroke="${paper}" stroke-width="2"/>
+    ${border}
+    <path d="M28 39 H49 M38.5 39 V62"
+      fill="none" stroke="${paper}" stroke-width="${tWeight}" stroke-linecap="butt"/>
+  `;
+}
+
+function svg(bg, tWeight, size, insetBorder = true) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <rect width="100" height="100" fill="${bg}"/>
-    ${mark.build(bg)}
+    ${mark(bg, tWeight, insetBorder)}
   </svg>`;
 }
 
-let html = '';
-for (const mark of marks) {
+const weights = [
+  { name: 'Light',  desc: 'T stroke weight 2.4 — refined, editorial', w: 2.4 },
+  { name: 'Medium', desc: 'T stroke weight 3.8 — reference weight, balanced', w: 3.8 },
+  { name: 'Bold',   desc: 'T stroke weight 5.5 — assertive, legible at small sizes', w: 5.5 },
+];
+
+const sizes = [128, 64, 32, 16];
+
+function renderVariation(label, desc, tWeight, insetBorder = true) {
   const lightCols = sizes.map(s => `
     <div class="size-col">
-      ${makeSVG(mark, s, IVORY)}
+      ${svg(IVORY, tWeight, s, insetBorder)}
       <div class="size-num">${s}</div>
     </div>`).join('');
 
   const darkCols = sizes.map(s => `
     <div class="size-col">
-      ${makeSVG(mark, s, DARK)}
+      ${svg(DARK, tWeight, s, insetBorder)}
       <div class="size-num">${s}</div>
     </div>`).join('');
 
-  html += `
+  return `
     <div class="variation">
-      <div class="variation-name">${mark.name}</div>
-      <div class="variation-desc">${mark.desc}</div>
+      <div class="variation-name">${label}</div>
+      <div class="variation-desc">${desc}</div>
       <div class="panels">
         <div>
           <div class="panel-label">Light</div>
@@ -176,6 +156,48 @@ for (const mark of marks) {
     </div>
   `;
 }
+
+let html = '';
+
+// Weight study with inset border
+html += `<div class="section-label">T Weight Variations</div>`;
+for (const v of weights) {
+  html += renderVariation(v.name, v.desc, v.w, true);
+}
+
+// Simplified 16px variant (no inset border)
+html += `<hr class="divider">`;
+html += `<div class="section-label">16px Simplified — no inset border</div>`;
+html += `<div class="variation">
+  <div class="variation-desc">Inset border removed for legibility at favicon size · shown at 16 and 32px</div>
+  <div class="panels">`;
+
+for (const v of weights) {
+  const lightRow = [32, 16].map(s => `
+    <div class="size-col">
+      ${svg(IVORY, v.w, s, false)}
+      <div class="size-num">${s} · ${v.name.toLowerCase()}</div>
+    </div>`).join('');
+
+  const darkRow = [32, 16].map(s => `
+    <div class="size-col">
+      ${svg(DARK, v.w, s, false)}
+      <div class="size-num">${s} · ${v.name.toLowerCase()}</div>
+    </div>`).join('');
+
+  html += `
+    <div>
+      <div class="panel-label">Light</div>
+      <div class="panel-bg light" style="margin-bottom:8px">${lightRow}</div>
+    </div>
+    <div>
+      <div class="panel-label">Dark</div>
+      <div class="panel-bg dark" style="margin-bottom:16px">${darkRow}</div>
+    </div>
+  `;
+}
+
+html += `</div></div>`;
 
 document.getElementById('root').innerHTML = html;
 </script>
