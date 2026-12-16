@@ -42,7 +42,6 @@ const COMING_SOON_FEATURES = ['Musical Eras', 'New in Rotation', 'Back in Rotati
 export default function DashboardPage() {
   const params = useParams()
   const router = useRouter()
-  const searchParams = useSearchParams()
   const period = (params.period as PeriodType) ?? 'monthly'
 
   const [stats, setStats] = useState<StatsData | null>(null)
