@@ -1,0 +1,228 @@
+/**
+ * Canonical ingestion module — the single entry point for importing LB listens.
+ *
+ * Separation of concerns:
+ *   ingest.ts   → fetch, store raw entries, canonicalize, enqueue enrichment
+ *   sync.ts     → cursor management, pagination, retry logic
+ *   enrichment  → independent process, reads enrichment_jobs queue
+ *
+ * Ingestion never waits for or depends on metadata enrichment.
+ */
+
+import { createClient, type SupabaseClient } from '@supabase/supabase-js'
+import { normalizeEntry, groupByCanonical, extractEnrichmentTargets } from './canonicalize'
+import { extractArtistCredits } from './normalize'
+import type { LBListen } from './types'
+import type { Json } from '@/lib/supabase/types'
+
+export interface IngestBatchResult {
+  rawEntriesUpserted: number
+  canonicalEventsCreated: number
+  canonicalEventsUpdated: number
+  enrichmentJobsEnqueued: number
+  errors: string[]
+}
+
+/**
+ * Ingest a batch of raw LB listen payloads.
+ *
+ * Steps:
+ *   1. Normalize each LB entry (extract fields, compute canonical key, score)
+ *   2. Upsert ALL entries to lb_raw_entries (preserves every source payload)
+ *   3. Group by canonical key; pick best representative per group
+ *   4. Upsert canonical events to listens (create or improve existing)
+ *   5. Link lb_raw_entries.listen_id → canonical event
+ *   6. Upsert artist credits for all canonical events
+ *   7. Enqueue enrichment jobs for new entities
+ *
+ * This function is idempotent: re-running with the same batch is safe.
+ */
+export async function ingestBatch(
+  db: SupabaseClient,
+  listens: LBListen[]
+): Promise<IngestBatchResult> {
+  const result: IngestBatchResult = {
+    rawEntriesUpserted: 0,
+    canonicalEventsCreated: 0,
+    canonicalEventsUpdated: 0,
+    enrichmentJobsEnqueued: 0,
+    errors: [],
+  }
+
+  if (listens.length === 0) return result
+
+  // ── Step 1: Normalize ──────────────────────────────────────────────────────
+  const normalized = listens.map(normalizeEntry)
+
+  // ── Step 2: Upsert ALL raw entries ────────────────────────────────────────
+  const rawRows = normalized.map(e => ({
+    recording_msid: e.msid,
+    listened_at: e.listenedAt.toISOString(),
+    raw_payload: e.rawPayload as unknown as Json,
+    track_name: e.trackName,
+    artist_name: e.artistName,
+    recording_mbid: e.recordingMbid ?? null,
+  }))
+
+  const { error: rawError } = await db
+    .from('lb_raw_entries')
+    .upsert(rawRows, { onConflict: 'recording_msid,listened_at', ignoreDuplicates: false })
+
+  if (rawError) {
+    result.errors.push(`lb_raw_entries upsert: ${rawError.message}`)
+    return result
+  }
+  result.rawEntriesUpserted = rawRows.length
+
+  // ── Step 3: Group by canonical key ────────────────────────────────────────
+  const { representatives, groups } = groupByCanonical(normalized)
+
+  // ── Step 4: Upsert canonical events ───────────────────────────────────────
+  // For MB-matched events, conflict key = (listened_at, recording_mbid)
+  // For unmatched events, conflict key = (listened_at, lower(track_name))
+  //
+  // When a canonical event already exists, we update metadata fields only if
+  // the new entry has a higher score (more complete data).
+
+  const mbReps = representatives.filter(r => r.canonicalKey.type === 'mb')
+  const normReps = representatives.filter(r => r.canonicalKey.type === 'normalized')
+
+  const toListenRow = (r: typeof representatives[0]) => ({
+    listenbrainz_id: r.msid,  // representative MSID (best-scored entry)
+    listened_at: r.listenedAt.toISOString(),
+    track_name: r.trackName,
+    artist_name: r.artistName,
+    album_name: (r.rawPayload.track_metadata.release_name ?? null) as string | null,
+    recording_mbid: r.recordingMbid ?? null,
+    release_mbid: r.releaseMbid ?? null,
+    release_group_mbid: r.releaseGroupMbid ?? null,
+    artist_mbid: r.artistMbid ?? null,
+    spotify_track_id: r.spotifyTrackId,
+    canonical_key: r.canonicalKey.key,
+    source: 'listenbrainz' as const,
+    raw_data: r.rawPayload as unknown as Json,
+  })
+
+  // Upsert all canonical events using canonical_key as the conflict target.
+  // canonical_key = 'mb:{unix_ts}:{recording_mbid}' or 'norm:{unix_ts}:{lower_track_name}'
+  // The UNIQUE CONSTRAINT on canonical_key (migration 011) makes this safe and idempotent.
+  const allReps = [...mbReps, ...normReps]
+  if (allReps.length > 0) {
+    const { error } = await db
+      .from('listens')
+      .upsert(allReps.map(toListenRow), {
+        onConflict: 'canonical_key',
+        ignoreDuplicates: false,
+      })
+    if (error) result.errors.push(`listens upsert: ${error.message}`)
+    else result.canonicalEventsCreated += allReps.length
+  }
+
+  // ── Step 5: Link raw entries → canonical events ───────────────────────────
+  // Fetch the just-upserted canonical events by their MSIDs or (listened_at, recording_mbid)
+  const allMsids = representatives.map(r => r.msid)
+  const { data: canonicalRows } = await db
+    .from('listens')
+    .select('id, listenbrainz_id, listened_at, recording_mbid')
+    .in('listenbrainz_id', allMsids)
+
+  if (canonicalRows && canonicalRows.length > 0) {
+    // Build map from canonical event's representative MSID → canonical id
+    const msidToId: Record<string, string> = {}
+    for (const row of canonicalRows) {
+      if (row.listenbrainz_id) msidToId[row.listenbrainz_id] = row.id
+    }
+
+    // For each canonical key group, link ALL raw entries to the canonical event
+    for (const [canonicalKeyStr, group] of groups) {
+      const rep = representatives.find(r => r.canonicalKey.key === canonicalKeyStr)
+      if (!rep) continue
+      const listenId = msidToId[rep.msid]
+      if (!listenId) continue
+
+      for (const entry of group) {
+        await db
+          .from('lb_raw_entries')
+          .update({ listen_id: listenId })
+          .eq('recording_msid', entry.msid)
+          .eq('listened_at', entry.listenedAt.toISOString())
+      }
+    }
+  }
+
+  // ── Step 6: Artist credits ─────────────────────────────────────────────────
+  if (canonicalRows && canonicalRows.length > 0) {
+    const msidToId: Record<string, string> = {}
+    for (const row of canonicalRows) {
+      if (row.listenbrainz_id) msidToId[row.listenbrainz_id] = row.id
+    }
+
+    const creditRows: Array<{
+      listen_id: string
+      position: number
+      artist_mbid: string | null
+      artist_name: string
+      credit_name: string | null
+      join_phrase: string | null
+    }> = []
+
+    for (const rep of representatives) {
+      const listenId = msidToId[rep.msid]
+      if (!listenId) continue
+      const credits = extractArtistCredits(rep.rawPayload)
+      for (const c of credits) {
+        creditRows.push({ listen_id: listenId, ...c })
+      }
+    }
+
+    if (creditRows.length > 0) {
+      await db
+        .from('listen_artist_credits')
+        .upsert(creditRows, { onConflict: 'listen_id,position', ignoreDuplicates: true })
+    }
+  }
+
+  // ── Step 7: Enqueue enrichment jobs ───────────────────────────────────────
+  const jobRows: Array<{
+    entity_type: string
+    entity_id: string
+    priority: number
+    status: string
+    next_retry_at: string
+  }> = []
+  const seen = new Set<string>()
+
+  for (const rep of representatives) {
+    for (const target of extractEnrichmentTargets(rep)) {
+      const jobKey = `${target.entityType}:${target.entityId}`
+      if (seen.has(jobKey)) continue
+      seen.add(jobKey)
+      jobRows.push({
+        entity_type: target.entityType,
+        entity_id: target.entityId,
+        priority: target.priority,
+        status: 'pending',
+        next_retry_at: new Date().toISOString(),
+      })
+    }
+  }
+
+  if (jobRows.length > 0) {
+    const { error } = await db
+      .from('enrichment_jobs')
+      .upsert(jobRows, { onConflict: 'entity_type,entity_id', ignoreDuplicates: true })
+    if (!error) result.enrichmentJobsEnqueued = jobRows.length
+  }
+
+  return result
+}
+
+/**
+ * Create a Supabase client using service role key.
+ * For use in standalone worker scripts that run outside Next.js.
+ */
+export function createWorkerClient(supabaseUrl: string, serviceKey: string) {
+  return createClient(supabaseUrl, serviceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  })
+}

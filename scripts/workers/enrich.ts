@@ -1,0 +1,360 @@
+#!/usr/bin/env node
+/**
+ * Standalone metadata enrichment worker — runs directly in GitHub Actions.
+ *
+ * Reads from enrichment_jobs queue and processes batches:
+ *   1. Claims a batch of jobs (SELECT FOR UPDATE SKIP LOCKED equivalent via status update)
+ *   2. Fetches metadata from MusicBrainz at 1 req/sec
+ *   3. Stores results in tracks/artists/albums tables
+ *   4. Fetches artwork from Cover Art Archive and TheAudioDB
+ *   5. Marks jobs completed; failed jobs retry with backoff (max 5 attempts)
+ *   6. Unclaimed jobs remain available if worker times out
+ *
+ * Usage: npx tsx scripts/workers/enrich.ts [--batch-size=50] [--max-jobs=500]
+ */
+
+import { createHash } from 'crypto'
+import { createWorkerClient } from '../../lib/listenbrainz/ingest.js'
+
+// ─── Config ───────────────────────────────────────────────────────────────────
+
+const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!
+const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!
+const THEAUDIODB_API_KEY = process.env.THEAUDIODB_API_KEY ?? '2'  // public test key
+
+const args = Object.fromEntries(process.argv.slice(2).map(a => a.replace('--', '').split('=')))
+const BATCH_SIZE = parseInt(args['batch-size'] ?? '30')
+const MAX_JOBS = parseInt(args['max-jobs'] ?? '500')
+
+const MB_BASE = 'https://musicbrainz.org/ws/2'
+const CAA_BASE = 'https://coverartarchive.org'
+const TADB_BASE = 'https://www.theaudiodb.com/api/v1/json'
+const UA = 'TayMusicDB/0.1 (theoauyeung@gmail.com)'
+const MB_DELAY_MS = 1150
+const MAX_RETRIES = 3
+
+// ─── HTTP helpers ─────────────────────────────────────────────────────────────
+
+function delay(ms: number) { return new Promise(r => setTimeout(r, ms)) }
+
+async function fetchJson<T>(url: string, ua = UA): Promise<T | null> {
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    try {
+      const res = await fetch(url, { headers: { 'User-Agent': ua, 'Accept': 'application/json' } })
+      if (res.status === 404) return null
+      if (res.status === 503 || res.status === 429) {
+        await delay(MB_DELAY_MS * Math.pow(2, attempt + 1))
+        continue
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${url}`)
+      return await res.json() as T
+    } catch (err) {
+      if (attempt >= MAX_RETRIES) return null
+      await delay(MB_DELAY_MS * Math.pow(2, attempt))
+    }
+  }
+  return null
+}
+
+// ─── MusicBrainz ─────────────────────────────────────────────────────────────
+
+async function fetchRecording(mbid: string) {
+  await delay(MB_DELAY_MS)
+  return fetchJson<{
+    id: string; title: string; length?: number
+    'artist-credit'?: Array<{ artist: { id: string; name: string } }>
+    releases?: Array<{
+      id: string; title: string
+      'release-group'?: { id: string; 'primary-type'?: string; 'first-release-date'?: string }
+    }>
+  }>(`${MB_BASE}/recording/${mbid}?inc=artist-credits+releases+release-groups&fmt=json`)
+}
+
+async function fetchArtistMB(mbid: string) {
+  await delay(MB_DELAY_MS)
+  return fetchJson<{
+    id: string; name: string; country?: string; type?: string
+    'life-span'?: { begin?: string }
+    tags?: Array<{ name: string; count: number }>
+    relations?: Array<{ type: string; url?: { resource: string } }>
+  }>(`${MB_BASE}/artist/${mbid}?inc=tags+url-rels&fmt=json`)
+}
+
+// ─── Cover Art Archive ────────────────────────────────────────────────────────
+
+async function fetchCAA(releaseGroupMbid: string): Promise<string | null> {
+  try {
+    const res = await fetch(`${CAA_BASE}/release-group/${releaseGroupMbid}`, {
+      headers: { 'User-Agent': UA }, redirect: 'follow',
+    })
+    if (!res.ok) return null
+    const data = await res.json() as { images?: Array<{ front?: boolean; image: string; thumbnails?: { 500?: string; small?: string } }> }
+    const front = data.images?.find(i => i.front) ?? data.images?.[0]
+    return front?.thumbnails?.['500'] ?? front?.thumbnails?.small ?? front?.image ?? null
+  } catch { return null }
+}
+
+// ─── Wikidata artist photo ────────────────────────────────────────────────────
+
+async function fetchWikidataPhoto(wikidataId: string): Promise<{ url: string; attribution: string } | null> {
+  try {
+    const res = await fetch(
+      `https://www.wikidata.org/wiki/Special:EntityData/${wikidataId}.json`,
+      { headers: { 'User-Agent': UA } }
+    )
+    if (!res.ok) return null
+    const data = await res.json() as { entities: Record<string, { claims?: { P18?: Array<{ mainsnak: { datavalue?: { value: string | { value: string } } } }> } }> }
+    const entity = data.entities[wikidataId]
+    const raw = entity?.claims?.P18?.[0]?.mainsnak?.datavalue?.value
+    if (!raw) return null
+    const fileNameRaw = typeof raw === 'string' ? raw : raw.value
+    if (!fileNameRaw) return null
+    const fileName = fileNameRaw.replace(/ /g, '_')
+    const md5 = createHash('md5').update(fileName).digest('hex')
+    return {
+      url: `https://upload.wikimedia.org/wikipedia/commons/${md5[0]}/${md5.substring(0, 2)}/${encodeURIComponent(fileName)}`,
+      attribution: `Wikimedia Commons / ${wikidataId}`,
+    }
+  } catch { return null }
+}
+
+// ─── TheAudioDB artist photo ──────────────────────────────────────────────────
+
+async function fetchTheAudioDB(artistName: string): Promise<{ url: string; tadbId: string } | null> {
+  try {
+    const url = `${TADB_BASE}/${THEAUDIODB_API_KEY}/search.php?s=${encodeURIComponent(artistName)}`
+    const data = await fetchJson<{ artists?: Array<{ idArtist: string; strArtistThumb?: string; strArtistBanner?: string }> }>(url)
+    const artist = data?.artists?.[0]
+    if (!artist) return null
+    const photoUrl = artist.strArtistThumb ?? artist.strArtistBanner
+    if (!photoUrl || photoUrl.startsWith('/images/media/artist/default')) return null
+    return { url: photoUrl, tadbId: artist.idArtist }
+  } catch { return null }
+}
+
+// ─── Job processor ────────────────────────────────────────────────────────────
+
+type DB = ReturnType<typeof createWorkerClient>
+
+async function processRecording(db: DB, entityId: string): Promise<void> {
+  const recording = await fetchRecording(entityId)
+  if (!recording) throw new Error('Recording not found in MusicBrainz')
+
+  const artistCredit = recording['artist-credit']?.[0]?.artist
+  const release = recording.releases?.[0]
+  const releaseGroup = release?.['release-group']
+
+  await db.from('tracks').upsert({
+    recording_mbid: entityId,
+    track_name: recording.title,
+    duration_ms: recording.length ?? null,
+    artist_mbid: artistCredit?.id ?? null,
+    release_mbid: release?.id ?? null,
+    release_group_mbid: releaseGroup?.id ?? null,
+    spotify_track_id: null,
+    artwork_url: null,
+    artwork_source: null,
+    mbid_resolved_at: new Date().toISOString(),
+    enriched_at: new Date().toISOString(),
+  }, { onConflict: 'recording_mbid' })
+
+  // Enqueue dependent jobs if not already queued
+  if (artistCredit?.id) {
+    await db.from('enrichment_jobs').upsert({
+      entity_type: 'artist', entity_id: artistCredit.id,
+      priority: 20, status: 'pending', next_retry_at: new Date().toISOString(),
+    }, { onConflict: 'entity_type,entity_id', ignoreDuplicates: true })
+  }
+  if (releaseGroup?.id) {
+    await db.from('enrichment_jobs').upsert({
+      entity_type: 'album', entity_id: releaseGroup.id,
+      priority: 40, status: 'pending', next_retry_at: new Date().toISOString(),
+    }, { onConflict: 'entity_type,entity_id', ignoreDuplicates: true })
+  }
+}
+
+async function processArtist(db: DB, entityId: string, artistName?: string): Promise<void> {
+  const artist = await fetchArtistMB(entityId)
+  if (!artist) throw new Error('Artist not found in MusicBrainz')
+
+  const wikidataRel = artist.relations?.find(r => r.type === 'wikidata' && r.url?.resource.includes('wikidata.org'))
+  const wikidataId = wikidataRel?.url?.resource.split('/').pop() ?? null
+  const topTags = (artist.tags ?? []).sort((a, b) => b.count - a.count).slice(0, 5).map(t => t.name)
+
+  // Try TheAudioDB first (official promo photos, permissive for personal use)
+  const nameForLookup = artistName ?? artist.name
+  let photoUrl: string | null = null
+  let photoSource: string | null = null
+  let photoAttribution: string | null = null
+
+  const tadb = await fetchTheAudioDB(nameForLookup)
+  if (tadb) {
+    photoUrl = tadb.url
+    photoSource = 'theaudiodb'
+    photoAttribution = `TheAudioDB / ${tadb.tadbId}`
+  } else if (wikidataId) {
+    // Fallback: Wikidata (open data, freely cacheable)
+    const wikiPhoto = await fetchWikidataPhoto(wikidataId)
+    if (wikiPhoto) {
+      photoUrl = wikiPhoto.url
+      photoSource = 'wikidata'
+      photoAttribution = wikiPhoto.attribution
+    }
+  }
+
+  await db.from('artists').upsert({
+    artist_mbid: artist.id,
+    artist_name: artist.name,
+    country: artist.country ?? null,
+    begin_year: artist['life-span']?.begin ? parseInt(artist['life-span'].begin.substring(0, 4)) : null,
+    artist_type: artist.type ?? null,
+    genres: topTags,
+    photo_url: photoUrl,
+    photo_source: photoSource,
+    photo_attribution: photoAttribution,
+    enriched_at: new Date().toISOString(),
+  }, { onConflict: 'artist_mbid' })
+
+  // Persist to artwork_sources for provider-independent architecture
+  if (photoUrl && photoSource) {
+    await db.from('artwork_sources').upsert({
+      entity_type: 'artist',
+      entity_id: entityId,
+      provider: photoSource === 'wikidata' ? 'wikidata' : 'theaudiodb',
+      image_url: photoUrl,
+      image_type: 'profile',
+      attribution: photoAttribution,
+      license: photoSource === 'wikidata' ? 'Various (see Wikimedia)' : 'Non-commercial use',
+      cache_policy: 'permanent',
+      verified_at: new Date().toISOString(),
+    }, { onConflict: 'entity_type,entity_id,provider' })
+  }
+}
+
+async function processAlbum(db: DB, entityId: string): Promise<void> {
+  const artworkUrl = await fetchCAA(entityId)
+
+  // Minimal album record — may be enriched further later
+  const { data: existing } = await db
+    .from('albums')
+    .select('release_group_mbid')
+    .eq('release_group_mbid', entityId)
+    .single()
+
+  if (!existing) {
+    // Insert minimal record; recording enrichment fills in album_name etc.
+    await db.from('albums').upsert({
+      release_group_mbid: entityId,
+      release_mbid: null,
+      album_name: 'Unknown Album',
+      artist_mbid: null,
+      artwork_url: artworkUrl,
+      artwork_source: artworkUrl ? 'cover_art_archive' : null,
+      enriched_at: new Date().toISOString(),
+    }, { onConflict: 'release_group_mbid' })
+  } else if (artworkUrl) {
+    await db.from('albums')
+      .update({ artwork_url: artworkUrl, artwork_source: 'cover_art_archive', enriched_at: new Date().toISOString() })
+      .eq('release_group_mbid', entityId)
+  }
+
+  if (artworkUrl) {
+    await db.from('artwork_sources').upsert({
+      entity_type: 'album',
+      entity_id: entityId,
+      provider: 'cover_art_archive',
+      image_url: artworkUrl,
+      image_type: 'front',
+      license: 'Various (see Cover Art Archive)',
+      cache_policy: 'permanent',
+      verified_at: new Date().toISOString(),
+    }, { onConflict: 'entity_type,entity_id,provider' })
+  }
+}
+
+// ─── Main ─────────────────────────────────────────────────────────────────────
+
+async function main() {
+  console.log('=== Tay Music DB — Enrichment Worker ===')
+  console.log(`Started at: ${new Date().toISOString()}`)
+  console.log(`Batch size: ${BATCH_SIZE}, Max jobs: ${MAX_JOBS}`)
+
+  if (!SUPABASE_URL || !SERVICE_KEY) {
+    console.error('Missing required environment variables')
+    process.exit(1)
+  }
+
+  const db = createWorkerClient(SUPABASE_URL, SERVICE_KEY)
+
+  let processed = 0, succeeded = 0, failed = 0
+
+  while (processed < MAX_JOBS) {
+    // Claim a batch of pending jobs
+    const { data: jobs } = await db
+      .from('enrichment_jobs')
+      .select('id, entity_type, entity_id, attempt_count, max_attempts')
+      .in('status', ['pending'])
+      .lte('next_retry_at', new Date().toISOString())
+      .order('priority', { ascending: true })
+      .limit(BATCH_SIZE)
+
+    if (!jobs || jobs.length === 0) {
+      console.log('\nNo pending jobs — enrichment complete')
+      break
+    }
+
+    // Mark batch as processing (safe claim)
+    const jobIds = jobs.map(j => j.id)
+    await db.from('enrichment_jobs')
+      .update({ status: 'processing', last_attempted_at: new Date().toISOString() })
+      .in('id', jobIds)
+
+    for (const job of jobs) {
+      process.stdout.write(`  [${job.entity_type}] ${job.entity_id.substring(0, 8)}... `)
+
+      try {
+        if (job.entity_type === 'recording') {
+          await processRecording(db, job.entity_id)
+        } else if (job.entity_type === 'artist') {
+          await processArtist(db, job.entity_id)
+        } else if (job.entity_type === 'album') {
+          await processAlbum(db, job.entity_id)
+        }
+
+        await db.from('enrichment_jobs').update({
+          status: 'completed',
+          completed_at: new Date().toISOString(),
+          attempt_count: job.attempt_count + 1,
+        }).eq('id', job.id)
+
+        console.log('✓')
+        succeeded++
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err)
+        const nextAttempt = job.attempt_count + 1
+        const isFinal = nextAttempt >= job.max_attempts
+
+        await db.from('enrichment_jobs').update({
+          status: isFinal ? 'failed' : 'pending',
+          attempt_count: nextAttempt,
+          last_error: errMsg,
+          next_retry_at: isFinal ? null : new Date(Date.now() + Math.pow(2, nextAttempt) * 60_000).toISOString(),
+        }).eq('id', job.id)
+
+        console.log(`✗ (attempt ${nextAttempt}/${job.max_attempts}): ${errMsg}`)
+        failed++
+      }
+
+      processed++
+    }
+
+    console.log(`Progress: ${processed} processed, ${succeeded} succeeded, ${failed} failed`)
+  }
+
+  console.log(`\nEnrichment complete: ${succeeded} succeeded, ${failed} failed`)
+}
+
+main().catch(err => {
+  console.error('Unhandled error:', err)
+  process.exit(1)
+})

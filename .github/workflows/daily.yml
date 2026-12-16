@@ -1,0 +1,71 @@
+name: Daily Data Pipeline
+
+on:
+  schedule:
+    # 09:00 UTC daily — 1 hour after the Vercel cron at 08:00 UTC
+    # This gives the LB scrobble pipeline time to process overnight listens
+    - cron: '0 9 * * *'
+
+  # Allow manual trigger with optional mode override
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: 'Which stage to run'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - ingest
+          - reconcile
+          - enrich
+
+jobs:
+  pipeline:
+    name: Data Pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 360   # 6-hour max (enrichment can be slow with MB rate limit)
+
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      LISTENBRAINZ_USERNAME: ${{ secrets.LISTENBRAINZ_USERNAME }}
+      LISTENBRAINZ_TOKEN: ${{ secrets.LISTENBRAINZ_TOKEN }}
+      THEAUDIODB_API_KEY: ${{ secrets.THEAUDIODB_API_KEY }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run all stages
+        if: ${{ github.event.inputs.stage == 'all' || github.event_name == 'schedule' }}
+        run: npx tsx --tsconfig tsconfig.workers.json scripts/workers/orchestrate.ts
+
+      - name: Run ingestion only
+        if: ${{ github.event.inputs.stage == 'ingest' }}
+        run: npx tsx --tsconfig tsconfig.workers.json scripts/workers/ingest.ts
+
+      - name: Run reconciliation only
+        if: ${{ github.event.inputs.stage == 'reconcile' }}
+        run: npx tsx --tsconfig tsconfig.workers.json scripts/workers/reconcile.ts --mode=full
+
+      - name: Run enrichment only
+        if: ${{ github.event.inputs.stage == 'enrich' }}
+        run: npx tsx --tsconfig tsconfig.workers.json scripts/workers/enrich.ts --max-jobs=500
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipeline-logs-${{ github.run_id }}
+          path: /tmp/tay-db-*.log
+          retention-days: 7

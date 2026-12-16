@@ -1,54 +1,89 @@
 import { NextResponse } from 'next/server'
 import { createServerClient } from '@/lib/supabase/server'
-import { runIncrementalSync } from '@/lib/listenbrainz/sync'
-import { runEnrichmentPass } from '@/lib/musicbrainz/enrichment'
+import { ingestBatch } from '@/lib/listenbrainz/ingest'
+import { fetchListens, delay } from '@/lib/listenbrainz/client'
+
+const TRACKING_START_TS = 1797235200  // Dec 14 2026 00:00 UTC
+const OVERLAP_SECONDS = 7 * 24 * 60 * 60  // 7-day rolling overlap
 
 export async function POST() {
   const db = createServerClient()
 
-  // Guard: reject if a sync is already running
+  // Guard: reject if a sync is already running (within last 10 min)
   const { data: running } = await db
     .from('sync_log')
     .select('id')
     .eq('status', 'running')
-    .gt('started_at', new Date(Date.now() - 10 * 60 * 1000).toISOString()) // within last 10min
+    .gt('started_at', new Date(Date.now() - 10 * 60 * 1000).toISOString())
     .single()
 
   if (running) {
     return NextResponse.json({ error: 'Sync already in progress' }, { status: 409 })
   }
 
-  // Create sync log entry
   const { data: logEntry } = await db
     .from('sync_log')
     .insert({ sync_type: 'incremental', status: 'running' })
     .select()
     .single()
-
   const logId = logEntry?.id
 
-  const result = await runIncrementalSync()
+  let totalRaw = 0
+  let totalCanonical = 0
+  let maxTsSynced: number | null = null
+  let errorMessage: string | null = null
 
-  // Update sync log
-  await db.from('sync_log').update({
-    status: result.error ? 'failed' : 'completed',
-    completed_at: new Date().toISOString(),
-    listens_imported: result.imported,
-    max_ts_synced: result.maxTsSynced,
-    error_message: result.error,
-  }).eq('id', logId)
+  try {
+    // Get cursor — apply rolling overlap to catch delayed scrobbles
+    const { data: lastSync } = await db
+      .from('sync_log')
+      .select('max_ts_synced')
+      .eq('status', 'completed')
+      .not('max_ts_synced', 'is', null)
+      .order('completed_at', { ascending: false })
+      .limit(1)
+      .single()
 
-  // Kick off enrichment pass in background (non-blocking)
-  if (!result.error) {
-    runEnrichmentPass().catch(err =>
-      console.error('Enrichment pass error:', err)
-    )
+    const rawCursor = lastSync?.max_ts_synced ?? TRACKING_START_TS
+    let pageMinTs = Math.max(TRACKING_START_TS, rawCursor - OVERLAP_SECONDS)
+
+    while (true) {
+      await delay()
+      const response = await fetchListens(pageMinTs)
+      const listens = response.payload.listens
+
+      if (listens.length === 0) break
+
+      const batchResult = await ingestBatch(db, listens)
+      totalRaw += batchResult.rawEntriesUpserted
+      totalCanonical += batchResult.canonicalEventsCreated
+
+      const pageMax = Math.max(...listens.map(l => l.listened_at))
+      if (maxTsSynced === null || pageMax > maxTsSynced) maxTsSynced = pageMax
+
+      if (listens.length < 1000) break
+      pageMinTs = pageMax
+    }
+  } catch (err) {
+    errorMessage = err instanceof Error ? err.message : String(err)
+    console.error('Sync error:', errorMessage)
+  }
+
+  if (logId) {
+    await db.from('sync_log').update({
+      status: errorMessage ? 'failed' : 'completed',
+      completed_at: new Date().toISOString(),
+      listens_imported: totalCanonical,
+      max_ts_synced: maxTsSynced,
+      error_message: errorMessage,
+    }).eq('id', logId)
   }
 
   return NextResponse.json({
-    imported: result.imported,
-    maxTsSynced: result.maxTsSynced,
-    error: result.error,
+    imported: totalCanonical,
+    rawEntries: totalRaw,
+    maxTsSynced,
+    error: errorMessage,
   })
 }
 

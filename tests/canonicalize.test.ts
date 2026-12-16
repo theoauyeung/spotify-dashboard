@@ -1,0 +1,241 @@
+import { describe, it, expect } from 'vitest'
+import { getCanonicalKey, normalizeEntry, groupByCanonical } from '@/lib/listenbrainz/canonicalize'
+import type { LBListen } from '@/lib/listenbrainz/types'
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+function makeListen(overrides: {
+  msid: string
+  ts: number
+  track: string
+  artist: string
+  recordingMbid?: string
+  artistMbids?: string[]
+  releaseGroupMbid?: string
+  artistCredits?: Array<{ artist_mbid: string; artist_credit_name: string; join_phrase: string }>
+  spotifyId?: string
+}): LBListen {
+  const mm: Record<string, unknown> = {}
+  if (overrides.recordingMbid) mm.recording_mbid = overrides.recordingMbid
+  if (overrides.artistMbids) mm.artist_mbids = overrides.artistMbids
+  if (overrides.releaseGroupMbid) mm.release_group_mbid = overrides.releaseGroupMbid
+  if (overrides.artistCredits) mm.artists = overrides.artistCredits
+
+  return {
+    listened_at: overrides.ts,
+    recording_msid: overrides.msid,
+    track_metadata: {
+      track_name: overrides.track,
+      artist_name: overrides.artist,
+      release_name: null,
+      mbid_mapping: Object.keys(mm).length > 0 ? (mm as LBListen['track_metadata']['mbid_mapping']) : undefined,
+      additional_info: overrides.spotifyId ? { spotify_id: overrides.spotifyId } : {},
+    },
+  }
+}
+
+const TS = 1797285232  // fixed base timestamp
+
+// ─── getCanonicalKey ──────────────────────────────────────────────────────────
+
+describe('getCanonicalKey', () => {
+  it('uses mb type when recording_mbid is present', () => {
+    const k = getCanonicalKey(TS, 'abc-123', 'Some Track')
+    expect(k.type).toBe('mb')
+    expect(k.key).toContain('mb:')
+    expect(k.key).toContain('abc-123')
+  })
+
+  it('uses normalized type when no recording_mbid', () => {
+    const k = getCanonicalKey(TS, null, 'Some Track')
+    expect(k.type).toBe('normalized')
+    expect(k.key).toContain('norm:')
+    expect(k.key).toContain('some track')
+  })
+
+  it('normalizes track name to lowercase', () => {
+    const k1 = getCanonicalKey(TS, null, 'SONG TITLE')
+    const k2 = getCanonicalKey(TS, null, 'song title')
+    expect(k1.key).toBe(k2.key)
+  })
+
+  it('different timestamps produce different keys', () => {
+    const k1 = getCanonicalKey(TS, 'mbid-x', 'track')
+    const k2 = getCanonicalKey(TS + 1, 'mbid-x', 'track')
+    expect(k1.key).not.toBe(k2.key)
+  })
+
+  it('mb key ignores track name differences when mbid is same', () => {
+    const k1 = getCanonicalKey(TS, 'mbid-x', 'track A')
+    const k2 = getCanonicalKey(TS, 'mbid-x', 'track B')
+    expect(k1.key).toBe(k2.key)  // same MBID = same canonical event
+  })
+})
+
+// ─── groupByCanonical ─────────────────────────────────────────────────────────
+
+describe('groupByCanonical — LB pair deduplication', () => {
+  it('collapses two entries with same recording_mbid at same timestamp into one canonical event', () => {
+    // Real-world: "Westside Cowboy - Patchwork" pair
+    const a = makeListen({
+      msid: 'msid-a', ts: TS, track: 'Patchwork', artist: 'Westside Cowboy',
+      recordingMbid: 'rec-123',
+    })
+    const b = makeListen({
+      msid: 'msid-b', ts: TS, track: 'Patchwork', artist: 'Westside Cowboy',
+      recordingMbid: 'rec-123',
+    })
+
+    const { representatives, groups } = groupByCanonical([a, b].map(normalizeEntry))
+    expect(representatives).toHaveLength(1)
+    expect(groups.size).toBe(1)
+  })
+
+  it('collapses artist-name variants at same timestamp (capitalization)', () => {
+    // Real-world: "Have A Nice Life" vs "Have a Nice Life"
+    const a = makeListen({ msid: 'a', ts: TS, track: 'Bloodhail', artist: 'Have A Nice Life', recordingMbid: 'rec-hn' })
+    const b = makeListen({ msid: 'b', ts: TS, track: 'Bloodhail', artist: 'Have a Nice Life', recordingMbid: 'rec-hn' })
+
+    const { representatives } = groupByCanonical([a, b].map(normalizeEntry))
+    expect(representatives).toHaveLength(1)
+  })
+
+  it('collapses collaborative credit variants at same timestamp (no mbid)', () => {
+    // Real-world: "Noah Kahan, The Hunger Games" vs "Noah Kahan" at same ts
+    const a = makeListen({ msid: 'a', ts: TS, track: 'Draw You Out', artist: 'Noah Kahan, The Hunger Games' })
+    const b = makeListen({ msid: 'b', ts: TS, track: 'Draw You Out', artist: 'Noah Kahan' })
+
+    const { representatives } = groupByCanonical([a, b].map(normalizeEntry))
+    expect(representatives).toHaveLength(1)
+  })
+
+  it('collapses collaborative credit variants with mbid', () => {
+    // Real-world: "KAYTRANADA, Syd" vs "KAYTRANADA" — same recording_mbid, same timestamp
+    const sharedMbid = 'kayt-rec-mbid'
+    const a = makeListen({ msid: 'a', ts: TS, track: "YOU'RE THE ONE", artist: 'KAYTRANADA, Syd', recordingMbid: sharedMbid })
+    const b = makeListen({ msid: 'b', ts: TS, track: "You're the One", artist: 'KAYTRANADA', recordingMbid: sharedMbid })
+
+    const { representatives } = groupByCanonical([a, b].map(normalizeEntry))
+    expect(representatives).toHaveLength(1)
+  })
+
+  it('preserves both entries as SEPARATE events when timestamps differ (repeat play)', () => {
+    // Real-world: "Joji - SLOW DANCING" at 05:04 AND 05:07 (two separate plays)
+    const a = makeListen({ msid: 'msid-slow-1', ts: TS, track: 'SLOW DANCING IN THE DARK', artist: 'Joji', recordingMbid: 'joji-rec' })
+    const b = makeListen({ msid: 'msid-slow-2', ts: TS + 183, track: 'SLOW DANCING IN THE DARK', artist: 'Joji', recordingMbid: 'joji-rec' })
+
+    const { representatives } = groupByCanonical([a, b].map(normalizeEntry))
+    expect(representatives).toHaveLength(2)
+  })
+
+  it('preserves repeat plays with no mbid as separate events', () => {
+    // Same track, no MusicBrainz data, two different timestamps
+    const a = makeListen({ msid: 'a', ts: TS, track: 'Some Song', artist: 'Artist X' })
+    const b = makeListen({ msid: 'b', ts: TS + 240, track: 'Some Song', artist: 'Artist X' })
+
+    const { representatives } = groupByCanonical([a, b].map(normalizeEntry))
+    expect(representatives).toHaveLength(2)
+  })
+
+  it('preserves three separate plays of the same track', () => {
+    // Real-world: "The Avalanches - Can't Get Over" played 3 times on Dec 14, 15 (19:15), 15 (20:06)
+    const plays = [TS, TS + 76683, TS + 79947].map((ts, i) =>
+      makeListen({ msid: `msid-${i}`, ts, track: "Can't Get Over Losing You", artist: 'The Avalanches' })
+    )
+
+    const { representatives } = groupByCanonical(plays.map(normalizeEntry))
+    expect(representatives).toHaveLength(3)
+  })
+
+  it('handles 11-second-apart repeat plays as two distinct events', () => {
+    // Real-world: George Clanton "You Lost Me There" at 05:03:01 and 05:03:12
+    const a = makeListen({ msid: 'a', ts: TS, track: 'You Lost Me There', artist: 'George Clanton', recordingMbid: 'gc-rec' })
+    const b = makeListen({ msid: 'b', ts: TS + 11, track: 'You Lost Me There', artist: 'George Clanton', recordingMbid: 'gc-rec' })
+
+    const { representatives } = groupByCanonical([a, b].map(normalizeEntry))
+    expect(representatives).toHaveLength(2)
+  })
+
+  it('picks the entry with the higher metadata score as representative', () => {
+    // Entry with recording_mbid should beat entry without
+    const withMbid = makeListen({ msid: 'a', ts: TS, track: 'Track', artist: 'Artist', recordingMbid: 'rec-1' })
+    const withoutMbid = makeListen({ msid: 'b', ts: TS, track: 'Track', artist: 'Artist', recordingMbid: 'rec-1' })
+    // Both have same mbid so same key — entry 'a' has no extra metadata advantage here
+    // Add artist mbids to 'a' to give it a higher score
+    const withMbidAndArtists = makeListen({
+      msid: 'a', ts: TS, track: 'Track', artist: 'Artist',
+      recordingMbid: 'rec-1', artistMbids: ['artist-1'],
+    })
+
+    const { representatives } = groupByCanonical([withoutMbid, withMbidAndArtists].map(normalizeEntry))
+    expect(representatives).toHaveLength(1)
+    expect(representatives[0].msid).toBe('a')  // higher score
+  })
+
+  it('handles all entries in a larger mixed batch correctly', () => {
+    const batch = [
+      // Pair at TS: Patchwork (should collapse to 1)
+      makeListen({ msid: 'p1', ts: TS, track: 'Patchwork', artist: 'Westside Cowboy', recordingMbid: 'ws-rec' }),
+      makeListen({ msid: 'p2', ts: TS, track: 'Patchwork', artist: 'Westside Cowboy', recordingMbid: 'ws-rec' }),
+      // Repeat play of Patchwork at different timestamp (should be separate)
+      makeListen({ msid: 'p3', ts: TS + 3600, track: 'Patchwork', artist: 'Westside Cowboy', recordingMbid: 'ws-rec' }),
+      // Different track at same TS (different canonical event)
+      makeListen({ msid: 'q1', ts: TS, track: 'Other Song', artist: 'Other Artist', recordingMbid: 'other-rec' }),
+      // Unmatched pair (no mbid, same track name, same ts)
+      makeListen({ msid: 'r1', ts: TS + 100, track: 'Unknown Song', artist: 'Unknown Artist' }),
+      makeListen({ msid: 'r2', ts: TS + 100, track: 'Unknown Song', artist: 'Unknown Artist, Feat. Someone' }),
+    ]
+
+    const { representatives } = groupByCanonical(batch.map(normalizeEntry))
+    // Expected: Patchwork@TS (1), Patchwork@TS+3600 (1), OtherSong@TS (1), UnknownSong@TS+100 (1) = 4
+    expect(representatives).toHaveLength(4)
+  })
+
+  it('handles incomplete metadata without throwing', () => {
+    const noMeta = makeListen({ msid: 'x', ts: TS, track: 'No Metadata Track', artist: 'Unknown' })
+    expect(() => groupByCanonical([normalizeEntry(noMeta)])).not.toThrow()
+  })
+
+  it('is idempotent — running the same batch twice produces the same groups', () => {
+    const batch = [
+      makeListen({ msid: 'a', ts: TS, track: 'Song', artist: 'Artist', recordingMbid: 'rec' }),
+      makeListen({ msid: 'b', ts: TS, track: 'Song', artist: 'Artist', recordingMbid: 'rec' }),
+    ]
+    const r1 = groupByCanonical(batch.map(normalizeEntry))
+    const r2 = groupByCanonical(batch.map(normalizeEntry))
+    expect(r1.representatives.map(r => r.msid).sort()).toEqual(r2.representatives.map(r => r.msid).sort())
+  })
+})
+
+// ─── normalizeEntry ───────────────────────────────────────────────────────────
+
+describe('normalizeEntry', () => {
+  it('extracts spotify track id from spotify_id uri', () => {
+    const listen = makeListen({
+      msid: 'x', ts: TS, track: 'T', artist: 'A',
+      spotifyId: 'spotify:track:4iV5W9uYEdYUVa79Axb7Rh',
+    })
+    const e = normalizeEntry(listen)
+    expect(e.spotifyTrackId).toBe('4iV5W9uYEdYUVa79Axb7Rh')
+  })
+
+  it('handles missing additional_info gracefully', () => {
+    const listen: LBListen = {
+      listened_at: TS,
+      recording_msid: 'msid',
+      track_metadata: { track_name: 'T', artist_name: 'A' },
+    }
+    const e = normalizeEntry(listen)
+    expect(e.trackName).toBe('T')
+    expect(e.artistName).toBe('A')
+    expect(e.recordingMbid).toBeNull()
+    expect(e.spotifyTrackId).toBeNull()
+  })
+
+  it('assigns correct canonical key type based on recording_mbid', () => {
+    const withMbid = makeListen({ msid: 'a', ts: TS, track: 'T', artist: 'A', recordingMbid: 'mbid' })
+    const noMbid = makeListen({ msid: 'b', ts: TS, track: 'T', artist: 'A' })
+    expect(normalizeEntry(withMbid).canonicalKey.type).toBe('mb')
+    expect(normalizeEntry(noMbid).canonicalKey.type).toBe('normalized')
+  })
+})
