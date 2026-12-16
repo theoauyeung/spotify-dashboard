@@ -1,0 +1,71 @@
+import { describe, it, expect } from 'vitest'
+import {
+  extractDeezerIdFromMB,
+  isDeezerPlaceholder,
+  scaleDeezerUrl,
+} from '@/lib/enrichment/deezer'
+
+describe('extractDeezerIdFromMB', () => {
+  it('extracts Deezer ID from streaming URL relation', () => {
+    const rels = [
+      { type: 'streaming music', url: { resource: 'https://www.deezer.com/artist/1350335' } },
+      { type: 'social network', url: { resource: 'https://twitter.com/frankocean' } },
+    ]
+    expect(extractDeezerIdFromMB(rels)).toBe('1350335')
+  })
+
+  it('extracts ID 27 from deezer.com/artist/27', () => {
+    const rels = [
+      { type: 'streaming music', url: { resource: 'https://www.deezer.com/artist/27' } },
+    ]
+    expect(extractDeezerIdFromMB(rels)).toBe('27')
+  })
+
+  it('returns null when no Deezer relation exists', () => {
+    const rels = [{ type: 'social network', url: { resource: 'https://twitter.com/artist' } }]
+    expect(extractDeezerIdFromMB(rels)).toBeNull()
+  })
+
+  it('returns null for empty relations', () => {
+    expect(extractDeezerIdFromMB([])).toBeNull()
+  })
+})
+
+describe('isDeezerPlaceholder', () => {
+  it('detects empty-hash placeholder (e-cdns-images host)', () => {
+    expect(isDeezerPlaceholder(
+      'https://e-cdns-images.dzcdn.net/images/artist//1000x1000-000000-80-0-0.jpg'
+    )).toBe(true)
+  })
+
+  it('detects empty-hash placeholder (cdn-images host)', () => {
+    expect(isDeezerPlaceholder(
+      'https://cdn-images.dzcdn.net/images/artist//1000x1000-000000-80-0-0.jpg'
+    )).toBe(true)
+  })
+
+  it('accepts real photo URL (e-cdns-images host)', () => {
+    expect(isDeezerPlaceholder(
+      'https://e-cdns-images.dzcdn.net/images/artist/abc123def456/1000x1000-000000-80-0-0.jpg'
+    )).toBe(false)
+  })
+
+  it('accepts real photo URL (cdn-images host)', () => {
+    expect(isDeezerPlaceholder(
+      'https://cdn-images.dzcdn.net/images/artist/882155c08dc31d6464d6d580083c968c/1000x1000-000000-80-0-0.jpg'
+    )).toBe(false)
+  })
+})
+
+describe('scaleDeezerUrl', () => {
+  it('replaces size segment with 1000x1000', () => {
+    const url = 'https://cdn-images.dzcdn.net/images/artist/abc/250x250-000000-80-0-0.jpg'
+    expect(scaleDeezerUrl(url)).toContain('1000x1000')
+  })
+
+  it('replaces 56x56 suffix with 1000x1000', () => {
+    const url = 'https://e-cdns-images.dzcdn.net/images/artist/abc123/56x56-000000-80-0-0.jpg'
+    const result = scaleDeezerUrl(url)
+    expect(result).toBe('https://e-cdns-images.dzcdn.net/images/artist/abc123/1000x1000-000000-80-0-0.jpg')
+  })
+})
