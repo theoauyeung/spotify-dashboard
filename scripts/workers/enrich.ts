@@ -586,7 +586,11 @@ async function main() {
   await printCoverageReport(db)
 }
 
-main().catch(err => {
-  console.error('Unhandled error:', err)
-  process.exit(1)
-})
+// Only run main when executed directly (not when imported by tests)
+const isMain = process.argv[1]?.endsWith('enrich.ts') || process.argv[1]?.endsWith('enrich.js')
+if (isMain) {
+  main().catch(err => {
+    console.error('Unhandled error:', err)
+    process.exit(1)
+  })
+}
