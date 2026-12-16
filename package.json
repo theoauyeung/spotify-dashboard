@@ -11,24 +11,24 @@
     "test:run": "vitest run"
   },
   "dependencies": {
-    "next": "15.3.4",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "@supabase/supabase-js": "^2.47.0",
     "@supabase/ssr": "^0.5.2",
+    "@supabase/supabase-js": "^2.47.0",
     "date-fns": "^4.1.0",
     "date-fns-tz": "^3.2.0",
-    "jszip": "^3.10.1"
+    "jszip": "^3.10.1",
+    "next": "^16.5.2",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
   },
   "devDependencies": {
     "@types/node": "^22",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "typescript": "^5",
+    "@vitejs/plugin-react": "^4.3.0",
     "eslint": "^9",
     "eslint-config-next": "15.3.4",
-    "vitest": "^2.1.0",
-    "@vitejs/plugin-react": "^4.3.0",
-    "vite-tsconfig-paths": "^5.1.0"
+    "typescript": "^5",
+    "vite-tsconfig-paths": "^5.1.0",
+    "vitest": "^2.1.0"
   }
 }
