@@ -27,14 +27,12 @@ export async function GET(req: NextRequest) {
   ] = await Promise.all([
     db.from('artists').select('*', { count: 'exact', head: true }),
     db.from('artists').select('*', { count: 'exact', head: true })
-      .not('photo_url', 'is', null)
-      .eq('image_broken', false),
+      .not('photo_url', 'is', null),
     db.from('artists').select('*', { count: 'exact', head: true })
       .eq('image_broken', true),
     db.from('albums').select('*', { count: 'exact', head: true }),
     db.from('albums').select('*', { count: 'exact', head: true })
-      .not('artwork_url', 'is', null)
-      .eq('image_broken', false),
+      .not('artwork_url', 'is', null),
     db.from('albums').select('*', { count: 'exact', head: true })
       .eq('image_broken', true),
   ])

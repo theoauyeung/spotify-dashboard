@@ -373,12 +373,15 @@ async function isUrlBroken(url: string): Promise<boolean> {
 async function checkBrokenImages(db: DB, artistBatch = 6, albumBatch = 8): Promise<void> {
   console.log('\n── Broken-image check ──────────────────────────────────────────')
 
+  const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()
+
   // Artists
   const { data: artists } = await db
     .from('artists')
     .select('artist_mbid, photo_url, photo_source')
     .not('photo_url', 'is', null)
     .neq('photo_source', 'manual')
+    .or(`image_last_checked_at.is.null,image_last_checked_at.lt.${sevenDaysAgo}`)
     .order('image_last_checked_at', { ascending: true, nullsFirst: true })
     .limit(artistBatch)
 
@@ -408,6 +411,7 @@ async function checkBrokenImages(db: DB, artistBatch = 6, albumBatch = 8): Promi
     .select('release_group_mbid, artwork_url, artwork_source')
     .not('artwork_url', 'is', null)
     .neq('artwork_source', 'manual')
+    .or(`image_last_checked_at.is.null,image_last_checked_at.lt.${sevenDaysAgo}`)
     .order('image_last_checked_at', { ascending: true, nullsFirst: true })
     .limit(albumBatch)
 
