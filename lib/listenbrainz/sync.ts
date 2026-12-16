@@ -41,7 +41,7 @@ export async function runIncrementalSync(): Promise<SyncResult> {
 
       const { error } = await db
         .from('listens')
-        .upsert(rows, { onConflict: 'listenbrainz_id', ignoreDuplicates: true })
+        .upsert(rows, { ignoreDuplicates: true })
 
       if (error) throw new Error(`Upsert failed: ${error.message}`)
 

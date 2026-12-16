@@ -71,7 +71,7 @@ export async function importSpotifyHistory(
         const batch = withId.slice(i, i + 500)
         const { error } = await db
           .from('listens')
-          .upsert(batch, { onConflict: 'listened_at,spotify_track_id', ignoreDuplicates: true })
+          .upsert(batch, { ignoreDuplicates: true })
         if (error) throw new Error(`Spotify upsert failed: ${error.message}`)
         imported += batch.length
       }
@@ -80,7 +80,7 @@ export async function importSpotifyHistory(
         const batch = withoutId.slice(i, i + 500)
         const { error } = await db
           .from('listens')
-          .upsert(batch, { onConflict: 'listened_at,track_name,artist_name,source', ignoreDuplicates: true })
+          .upsert(batch, { ignoreDuplicates: true })
         if (error) throw new Error(`Spotify fallback upsert failed: ${error.message}`)
         imported += batch.length
       }

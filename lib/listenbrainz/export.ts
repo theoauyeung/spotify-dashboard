@@ -44,7 +44,7 @@ export async function runBulkExport(): Promise<ExportResult> {
         const batch = rows.slice(i, i + 500)
         const { error } = await db
           .from('listens')
-          .upsert(batch, { onConflict: 'listenbrainz_id', ignoreDuplicates: true })
+          .upsert(batch, { ignoreDuplicates: true })
         if (error) throw new Error(`Batch upsert failed for ${filename}: ${error.message}`)
         imported += batch.length
       }
