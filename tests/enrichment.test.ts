@@ -3,6 +3,8 @@ import {
   extractDeezerIdFromMB,
   isDeezerPlaceholder,
   scaleDeezerUrl,
+  findDeezerArtistByName,
+  getDeezerArtistPhoto,
 } from '@/lib/enrichment/deezer'
 import { scaleItunesUrl } from '@/lib/enrichment/itunes'
 import { checkImageUrl } from '@/scripts/workers/enrich'
@@ -102,5 +104,68 @@ describe('itunes', () => {
   it('scaleItunesUrl leaves a URL that already has 1000x1000 unchanged', () => {
     const url = 'https://is1-ssl.mzstatic.com/image/thumb/Music/v4/abc/front.jpg/1000x1000bb.jpg'
     expect(scaleItunesUrl(url)).toBe(url)
+  })
+})
+
+describe('deezer identity edge cases', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('name mismatch returns null', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        data: [{
+          id: 123,
+          name: 'Taylor Swift',
+          picture_xl: 'https://e-cdns-images.dzcdn.net/images/artist/abc123/1000x1000-000000-80-0-0.jpg',
+        }],
+      }),
+    }))
+    // 'Taylor Swift' !== 'taylor swift feat. ed sheeran' (case-insensitive), so null expected
+    const result = await findDeezerArtistByName('taylor swift feat. ed sheeran')
+    expect(result).toBeNull()
+  })
+
+  it('placeholder photo returns null even when name matches', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        data: [{
+          id: 456,
+          name: 'Some Artist',
+          picture_xl: 'https://e-cdns-images.dzcdn.net/images/artist//1000x1000-000000-80-0-0.jpg',
+        }],
+      }),
+    }))
+    const result = await findDeezerArtistByName('Some Artist')
+    expect(result).toBeNull()
+  })
+
+  it('verified path uses MB relation artist-by-ID URL, not name search', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        id: 27,
+        name: 'Daft Punk',
+        picture_xl: 'https://e-cdns-images.dzcdn.net/images/artist/abc123/1000x1000-000000-80-0-0.jpg',
+        link: 'https://www.deezer.com/artist/27',
+      }),
+    }))
+
+    const mbRelations = [
+      { type: 'free streaming', url: { resource: 'https://www.deezer.com/artist/27' } },
+    ]
+    const result = await getDeezerArtistPhoto('Daft Punk', mbRelations)
+
+    // Verify fetch was called with the artist-by-ID URL, not the search URL
+    const mockFetch = globalThis.fetch as ReturnType<typeof vi.fn>
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://api.deezer.com/artist/27',
+      expect.objectContaining({ headers: expect.anything() })
+    )
+
+    expect(result).not.toBeNull()
+    expect(result!.confidence).toBe('verified')
+    expect(result!.deezerId).toBe('27')
   })
 })
