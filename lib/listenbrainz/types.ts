@@ -11,9 +11,15 @@ export interface LBAdditionalInfo {
   [key: string]: unknown
 }
 
+export interface LBMbidMappingArtist {
+  artist_mbid: string
+  join_phrase: string         // e.g. " feat. ", " & ", "" (for final artist)
+  artist_credit_name: string  // name as credited on the recording
+}
+
 export interface LBTrackMetadata {
   track_name: string
-  artist_name: string
+  artist_name: string         // combined display string (e.g. "Gorillaz feat. Bobby Womack")
   release_name?: string
   additional_info?: LBAdditionalInfo
   mbid_mapping?: {
@@ -21,6 +27,7 @@ export interface LBTrackMetadata {
     release_mbid?: string
     release_group_mbid?: string
     artist_mbids?: string[]
+    artists?: LBMbidMappingArtist[]  // structured per-artist credits with join phrases
   }
 }
 

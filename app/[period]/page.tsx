@@ -1,7 +1,8 @@
 'use client'
 
-import { useState, useEffect, useCallback, type CSSProperties } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useParams, useRouter } from 'next/navigation'
+import Image from 'next/image'
 
 type PeriodType = 'yearly' | 'monthly' | 'weekly'
 
@@ -14,30 +15,169 @@ interface StatsOverview {
   avgDailyListens: number
 }
 
-interface TopArtist { name: string; listens: number; sharePercent: number; photoUrl: string | null }
-interface TopTrack { trackName: string; artistName: string; listens: number; artworkUrl: string | null }
-interface TopAlbum { albumName: string; artistName: string; listens: number; artworkUrl: string | null }
+interface TopArtist {
+  artistMbid: string | null
+  name: string
+  listens: number
+  sharePercent: number
+  photoUrl: string | null
+  rank: number
+}
+
+interface TopTrack {
+  recordingMbid: string | null
+  trackName: string
+  artistName: string
+  listens: number
+  artworkUrl: string | null
+  rank: number
+}
+
+interface TopAlbum {
+  releaseGroupMbid: string | null
+  albumName: string
+  artistName: string
+  listens: number
+  artworkUrl: string | null
+  rank: number
+}
+
+interface TemporalStats {
+  byHour: number[]
+}
 
 interface StatsData {
-  period: { start: string; end: string; type: string; isPartial: boolean; trackingStartDate: string | null }
+  period: {
+    start: string
+    end: string
+    type: string
+    isPartial: boolean
+    trackingStartDate: string | null
+  }
   overview: StatsOverview
   topArtists: TopArtist[]
   topTracks: TopTrack[]
   topAlbums: TopAlbum[]
+  temporal: TemporalStats
 }
 
-interface SyncEntry {
-  id: string; started_at: string; sync_type: string; status: string
-  listens_added: number | null; error_message: string | null
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December']
+
+const DAY_ABBR = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+
+function formatPeriodHeading(stats: StatsData, period: PeriodType, offset: number): string {
+  const start = new Date(stats.period.start)
+  if (period === 'monthly') {
+    return `${MONTH_NAMES[start.getUTCMonth()]} ${start.getUTCFullYear()}.`
+  }
+  if (period === 'yearly') {
+    return `${start.getUTCFullYear()}.`
+  }
+  // Weekly
+  const end = new Date(stats.period.end)
+  end.setUTCDate(end.getUTCDate() - 1)
+  return `${start.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })} – ${end.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })}.`
 }
 
-const PERIOD_LABELS: Record<PeriodType, string> = {
-  yearly: 'Yearly',
-  monthly: 'Monthly',
-  weekly: 'Weekly',
+function formatDateRange(stats: StatsData): string {
+  const start = new Date(stats.period.start)
+  const end = new Date(stats.period.end)
+  const startStr = start.toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' })
+  if (stats.period.isPartial) {
+    return `${startStr} – Present`
+  }
+  end.setUTCDate(end.getUTCDate() - 1)
+  const endStr = end.toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' })
+  return `${startStr} – ${endStr}`
 }
 
-const COMING_SOON_FEATURES = ['Musical Eras', 'New in Rotation', 'Back in Rotation']
+function formatIssueLabel(period: PeriodType, offset: number, stats: StatsData): string {
+  if (period !== 'monthly') return ''
+  const start = new Date(stats.period.start)
+  // Sequential issue count from tracking start (Dec 2026 = 001)
+  const trackingOrigin = new Date('2026-12-01T00:00:00Z')
+  const months = (start.getUTCFullYear() - trackingOrigin.getUTCFullYear()) * 12
+    + (start.getUTCMonth() - trackingOrigin.getUTCMonth())
+  const issueNum = Math.max(1, months + 1)
+  return `THE MONTHLY EDIT · ${String(issueNum).padStart(3, '0')}`
+}
+
+// Inline record sleeve T mark (V3, medium weight)
+function BrandMark({ size = 28 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" aria-hidden>
+      <circle cx="63" cy="50" r="27" fill="#292923" />
+      <circle cx="63" cy="50" r="19" fill="none" stroke="#F7F5EF" strokeWidth="1.5" />
+      <rect x="10" y="20" width="57" height="60" fill="#292923" stroke="#F7F5EF" strokeWidth="2" />
+      <rect x="18" y="28" width="41" height="44" fill="none" stroke="#F7F5EF" strokeWidth="1.2" />
+      <path d="M28 39 H49 M38.5 39 V62" fill="none" stroke="#F7F5EF" strokeWidth="3.8" strokeLinecap="butt" />
+    </svg>
+  )
+}
+
+function ArtistPlaceholder({ name, size }: { name: string; size: number }) {
+  const initial = name.trim()[0]?.toUpperCase() ?? '?'
+  return (
+    <div style={{
+      width: size, height: size,
+      background: '#E8E5DF',
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+      fontSize: size * 0.4, fontWeight: 600, color: '#686860',
+      flexShrink: 0,
+    }}>
+      {initial}
+    </div>
+  )
+}
+
+function ArtworkPlaceholder({ size }: { size: number }) {
+  return (
+    <div style={{
+      width: size, height: size,
+      background: '#E8E5DF',
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+      flexShrink: 0,
+    }}>
+      <svg width={size * 0.35} height={size * 0.35} viewBox="0 0 24 24" fill="none">
+        <circle cx="12" cy="12" r="9" stroke="#B0ADA6" strokeWidth="1.5" />
+        <circle cx="12" cy="12" r="3" stroke="#B0ADA6" strokeWidth="1.5" />
+      </svg>
+    </div>
+  )
+}
+
+function HourChart({ data }: { data: number[] }) {
+  const max = Math.max(...data, 1)
+  const h = 60
+  const barW = 10
+  const gap = 2
+  const totalW = 24 * (barW + gap) - gap
+  const labels = ['12am', '6am', '12pm', '6pm', '11pm']
+  const labelPositions = [0, 6, 12, 18, 23]
+
+  return (
+    <div style={{ overflowX: 'auto' }}>
+      <svg width={totalW} height={h + 20} viewBox={`0 0 ${totalW} ${h + 20}`} style={{ display: 'block', minWidth: totalW }}>
+        {data.map((v, i) => {
+          const barH = max > 0 ? Math.max(2, (v / max) * h) : 2
+          const x = i * (barW + gap)
+          const y = h - barH
+          return (
+            <rect key={i} x={x} y={y} width={barW} height={barH}
+              fill={v > 0 ? '#292923' : '#D8D5CC'} />
+          )
+        })}
+        {labelPositions.map((pos, i) => (
+          <text key={i} x={pos * (barW + gap) + barW / 2} y={h + 14}
+            textAnchor="middle" fontSize="8" fill="#686860" fontFamily="var(--sans)">
+            {labels[i]}
+          </text>
+        ))}
+      </svg>
+    </div>
+  )
+}
 
 export default function DashboardPage() {
   const params = useParams()
@@ -49,13 +189,11 @@ export default function DashboardPage() {
   const [statsLoading, setStatsLoading] = useState(true)
   const [offset, setOffset] = useState(0)
 
-  const [syncLog, setSyncLog] = useState<SyncEntry[]>([])
   const [syncing, setSyncing] = useState(false)
   const [syncMsg, setSyncMsg] = useState<string | null>(null)
-
   const [spotifyFiles, setSpotifyFiles] = useState<FileList | null>(null)
   const [importing, setImporting] = useState(false)
-  const [importMsg, setImportMsg] = useState<string | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   const validPeriods: PeriodType[] = ['yearly', 'monthly', 'weekly']
   if (!validPeriods.includes(period)) {
@@ -70,16 +208,10 @@ export default function DashboardPage() {
       const res = await fetch(`/api/stats/${p}?offset=${off}`)
       if (!res.ok) {
         const body = await res.json().catch(() => ({}))
-        if (body.comingSoon) {
-          setStats(null)
-          setStatsError('coming_soon')
-        } else {
-          setStatsError(body.error ?? 'Failed to load stats')
-        }
+        setStatsError(body.comingSoon ? 'coming_soon' : (body.error ?? 'Failed to load'))
         return
       }
-      const data = await res.json()
-      setStats(data)
+      setStats(await res.json())
     } catch {
       setStatsError('Network error')
     } finally {
@@ -87,24 +219,15 @@ export default function DashboardPage() {
     }
   }, [])
 
-  const fetchSyncLog = useCallback(async () => {
-    const res = await fetch('/api/sync/status')
-    if (res.ok) {
-      const data = await res.json()
-      setSyncLog(data.entries ?? [])
-    }
-  }, [])
-
   useEffect(() => {
     setOffset(0)
     fetchStats(period, 0)
-    fetchSyncLog()
-  }, [period, fetchStats, fetchSyncLog])
+  }, [period, fetchStats])
 
   const navigate = (dir: -1 | 1) => {
-    const newOffset = offset + dir
-    setOffset(newOffset)
-    fetchStats(period, newOffset)
+    const newOff = offset + dir
+    setOffset(newOff)
+    fetchStats(period, newOff)
   }
 
   const triggerSync = async () => {
@@ -113,288 +236,409 @@ export default function DashboardPage() {
     try {
       const res = await fetch('/api/sync/run', { method: 'POST' })
       const data = await res.json()
-      setSyncMsg(res.ok ? `Sync complete — ${data.listensAdded ?? 0} new listens` : (data.error ?? 'Sync failed'))
-      fetchSyncLog()
+      setSyncMsg(res.ok ? `Synced — ${data.imported ?? 0} new listens` : (data.error ?? 'Sync failed'))
       if (res.ok) fetchStats(period, offset)
     } catch {
-      setSyncMsg('Network error during sync')
+      setSyncMsg('Network error')
     } finally {
       setSyncing(false)
     }
   }
 
   const importSpotify = async () => {
-    if (!spotifyFiles || spotifyFiles.length === 0) return
+    if (!spotifyFiles?.length) return
     setImporting(true)
-    setImportMsg(null)
     const form = new FormData()
     for (const f of Array.from(spotifyFiles)) form.append('files', f)
     try {
       const res = await fetch('/api/sync/spotify-import', { method: 'POST', body: form })
       const data = await res.json()
-      setImportMsg(res.ok ? `Imported ${data.inserted ?? 0} listens` : (data.error ?? 'Import failed'))
+      setSyncMsg(res.ok ? `Imported ${data.imported ?? 0} listens` : (data.error ?? 'Import failed'))
       if (res.ok) fetchStats(period, offset)
-    } catch {
-      setImportMsg('Network error during import')
     } finally {
       setImporting(false)
       setSpotifyFiles(null)
+      if (fileInputRef.current) fileInputRef.current.value = ''
     }
   }
 
-  const fmtDate = (iso: string) => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+  // ─── Layout ────────────────────────────────────────────────────────────────
 
   return (
-    <div style={{ maxWidth: 900, margin: '0 auto', padding: '2rem 1rem', fontFamily: 'Inter, sans-serif', color: '#292923' }}>
-      {/* Header */}
-      <header style={{ marginBottom: '2rem', borderBottom: '2px solid #292923', paddingBottom: '1rem' }}>
-        <h1 style={{ fontFamily: 'serif', fontSize: '1.75rem', letterSpacing: '-0.01em', margin: 0 }}>
-          The Listening Archive
-        </h1>
+    <div style={{ maxWidth: 1160, margin: '0 auto', padding: '0 24px 80px' }}>
 
-        {/* Period tabs */}
-        <nav style={{ display: 'flex', gap: '1rem', marginTop: '1rem' }}>
-          {validPeriods.map(p => (
-            <button
-              key={p}
-              onClick={() => router.push(`/${p}`)}
-              style={{
-                background: 'none', border: 'none', cursor: 'pointer',
-                fontSize: '0.9rem', fontWeight: p === period ? 700 : 400,
-                borderBottom: p === period ? '2px solid #292923' : '2px solid transparent',
-                paddingBottom: '0.25rem', color: '#292923',
-              }}
-            >
-              {PERIOD_LABELS[p]}
-            </button>
-          ))}
-        </nav>
+      {/* ── Masthead ─────────────────────────────────────────────────────── */}
+      <header style={{
+        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+        padding: '20px 0 16px',
+        borderBottom: '1px solid var(--rule)',
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <BrandMark size={28} />
+          <span style={{ fontSize: 15, fontWeight: 600, letterSpacing: '-0.01em', lineHeight: 1 }}>
+            Tay Music DB
+          </span>
+        </div>
+        <span style={{ fontSize: 11, color: 'var(--muted)', letterSpacing: '0.08em' }}>
+          EST. 2026
+        </span>
       </header>
 
-      {/* Period navigation */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', marginBottom: '1.5rem' }}>
-        <button onClick={() => navigate(1)} style={navBtnStyle}>← Prev</button>
-        <span style={{ fontSize: '0.95rem', color: '#686860' }}>
-          {stats ? `${fmtDate(stats.period.start)} – ${fmtDate(stats.period.end)}` : '—'}
-          {stats?.period.isPartial ? ' (partial)' : ''}
-        </span>
-        <button onClick={() => navigate(-1)} disabled={offset <= 0} style={{ ...navBtnStyle, opacity: offset <= 0 ? 0.4 : 1 }}>Next →</button>
-      </div>
+      {/* ── Navigation ───────────────────────────────────────────────────── */}
+      <nav style={{
+        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+        padding: '12px 0',
+        borderBottom: '1px solid var(--rule)',
+        marginBottom: 36,
+      }}>
+        <div style={{ display: 'flex', gap: 24 }}>
+          {(['yearly', 'monthly', 'weekly'] as PeriodType[]).map(p => (
+            <button key={p} onClick={() => router.push(`/${p}`)} style={{
+              background: 'none', border: 'none', cursor: 'pointer',
+              fontSize: 13, color: p === period ? 'var(--ink)' : 'var(--muted)',
+              fontWeight: p === period ? 500 : 400,
+              paddingBottom: 2,
+              borderBottom: p === period ? '1px solid var(--ink)' : '1px solid transparent',
+              textTransform: 'capitalize',
+            }}>
+              {p.charAt(0).toUpperCase() + p.slice(1)}
+            </button>
+          ))}
+        </div>
+        <button onClick={() => router.push('/monthly')} style={{
+          background: 'none', border: 'none', cursor: 'pointer',
+          fontSize: 13, color: 'var(--muted)',
+        }}>
+          Archive
+        </button>
+      </nav>
 
-      {/* Stats content */}
-      {statsLoading && <p style={{ color: '#686860' }}>Loading…</p>}
-
+      {/* ── Coming soon (yearly) ─────────────────────────────────────────── */}
       {!statsLoading && statsError === 'coming_soon' && (
-        <div style={comingSoonStyle}>
-          <strong>Coming Soon</strong>
-          <p style={{ margin: '0.5rem 0 0', fontSize: '0.9rem', color: '#686860' }}>
-            Yearly stats unlock on January 1, 2027. Keep listening!
+        <div style={{ padding: '64px 0' }}>
+          <p style={{ fontFamily: 'var(--serif)', fontSize: 36, fontWeight: 700, marginBottom: 12 }}>
+            Yearly view.
+          </p>
+          <p style={{ color: 'var(--muted)', fontSize: 14 }}>
+            Available from January 1, 2027. Keep listening.
           </p>
         </div>
       )}
 
       {!statsLoading && statsError && statsError !== 'coming_soon' && (
-        <p style={{ color: '#c0392b' }}>{statsError}</p>
+        <p style={{ color: '#c0392b', fontSize: 13, padding: '32px 0' }}>{statsError}</p>
       )}
 
-      {!statsLoading && stats && (
-        <>
-          {/* Overview */}
-          <section style={{ marginBottom: '2rem' }}>
-            <h2 style={sectionHeadingStyle}>Overview</h2>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: '1rem' }}>
-              <StatCard label="Listens" value={stats.overview.totalListens.toLocaleString()} />
-              <StatCard label="Est. Hours" value={stats.overview.estimatedHours != null ? stats.overview.estimatedHours.toFixed(1) : '—'} />
-              <StatCard label="Artists" value={stats.overview.uniqueArtists.toLocaleString()} />
-              <StatCard label="Tracks" value={stats.overview.uniqueTracks.toLocaleString()} />
-              <StatCard label="Albums" value={stats.overview.uniqueAlbums.toLocaleString()} />
-              <StatCard label="Daily Avg" value={stats.overview.avgDailyListens.toFixed(1)} />
-            </div>
-          </section>
-
-          {/* Top Artists */}
-          <section style={{ marginBottom: '2rem' }}>
-            <h2 style={sectionHeadingStyle}>The artists.</h2>
-            <table style={tableStyle}>
-              <thead>
-                <tr>
-                  <th style={thStyle}>#</th>
-                  <th style={thStyle}>Artist</th>
-                  <th style={{ ...thStyle, textAlign: 'right' }}>Listens</th>
-                  <th style={{ ...thStyle, textAlign: 'right' }}>Share</th>
-                </tr>
-              </thead>
-              <tbody>
-                {stats.topArtists.map((a, i) => (
-                  <tr key={a.name}>
-                    <td style={tdStyle}>{i + 1}</td>
-                    <td style={tdStyle}>{a.name}</td>
-                    <td style={{ ...tdStyle, textAlign: 'right' }}>{a.listens}</td>
-                    <td style={{ ...tdStyle, textAlign: 'right' }}>{a.sharePercent.toFixed(1)}%</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </section>
-
-          {/* Top Tracks */}
-          <section style={{ marginBottom: '2rem' }}>
-            <h2 style={sectionHeadingStyle}>On repeat.</h2>
-            <table style={tableStyle}>
-              <thead>
-                <tr>
-                  <th style={thStyle}>#</th>
-                  <th style={thStyle}>Track</th>
-                  <th style={thStyle}>Artist</th>
-                  <th style={{ ...thStyle, textAlign: 'right' }}>Listens</th>
-                </tr>
-              </thead>
-              <tbody>
-                {stats.topTracks.map((t, i) => (
-                  <tr key={`${t.trackName}-${t.artistName}`}>
-                    <td style={tdStyle}>{i + 1}</td>
-                    <td style={tdStyle}>{t.trackName}</td>
-                    <td style={tdStyle}>{t.artistName}</td>
-                    <td style={{ ...tdStyle, textAlign: 'right' }}>{t.listens}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </section>
-
-          {/* Top Albums */}
-          <section style={{ marginBottom: '2rem' }}>
-            <h2 style={sectionHeadingStyle}>The records.</h2>
-            <table style={tableStyle}>
-              <thead>
-                <tr>
-                  <th style={thStyle}>#</th>
-                  <th style={thStyle}>Album</th>
-                  <th style={thStyle}>Artist</th>
-                  <th style={{ ...thStyle, textAlign: 'right' }}>Listens</th>
-                </tr>
-              </thead>
-              <tbody>
-                {stats.topAlbums.map((a, i) => (
-                  <tr key={`${a.albumName}-${a.artistName}`}>
-                    <td style={tdStyle}>{i + 1}</td>
-                    <td style={tdStyle}>{a.albumName}</td>
-                    <td style={tdStyle}>{a.artistName}</td>
-                    <td style={{ ...tdStyle, textAlign: 'right' }}>{a.listens}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </section>
-        </>
+      {statsLoading && (
+        <p style={{ color: 'var(--muted)', fontSize: 13, padding: '32px 0' }}>Loading…</p>
       )}
 
-      {/* Coming Soon features */}
-      <section style={{ marginBottom: '2rem' }}>
-        <h2 style={sectionHeadingStyle}>Coming Soon</h2>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem' }}>
-          {COMING_SOON_FEATURES.map(f => (
-            <div key={f} style={comingSoonBadgeStyle}>{f}</div>
-          ))}
-        </div>
-      </section>
+      {!statsLoading && stats && (() => {
+        const featured = stats.topArtists.slice(0, 3)
+        const remaining = stats.topArtists.slice(3)
+        const topTracks = stats.topTracks.slice(0, 5)
+        const topAlbums = stats.topAlbums.slice(0, 3)
+        const hourData = stats.temporal?.byHour ?? new Array(24).fill(0)
+        const issueLabel = formatIssueLabel(period, offset, stats)
+        const periodHeading = formatPeriodHeading(stats, period, offset)
+        const dateRange = formatDateRange(stats)
+        const statusLabel = stats.period.isPartial ? 'In progress' : 'Complete'
 
-      <hr style={{ border: 'none', borderTop: '1px solid #D8D5CC', margin: '2rem 0' }} />
+        return (
+          <>
+            {/* ── Period heading ─────────────────────────────────────────── */}
+            <section style={{ marginBottom: 40 }}>
+              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between' }}>
+                <div>
+                  {issueLabel && (
+                    <p style={{
+                      fontSize: 10, letterSpacing: '0.12em', textTransform: 'uppercase',
+                      color: 'var(--muted)', marginBottom: 8,
+                    }}>
+                      {issueLabel}
+                    </p>
+                  )}
+                  <h1 style={{
+                    fontFamily: 'var(--serif)', fontSize: 40, fontWeight: 700,
+                    letterSpacing: '-0.02em', lineHeight: 1.1, marginBottom: 8,
+                  }}>
+                    {periodHeading}
+                  </h1>
+                  <p style={{ fontSize: 12, color: 'var(--muted)' }}>
+                    {dateRange} · {statusLabel}
+                  </p>
+                </div>
+                <div style={{ display: 'flex', gap: 16, paddingTop: 4 }}>
+                  <button onClick={() => navigate(1)} style={chevronBtn}>‹</button>
+                  <button onClick={() => navigate(-1)} disabled={offset <= 0}
+                    style={{ ...chevronBtn, opacity: offset <= 0 ? 0.3 : 1 }}>›</button>
+                </div>
+              </div>
+            </section>
 
-      {/* Sync controls */}
-      <section style={{ marginBottom: '2rem' }}>
-        <h2 style={sectionHeadingStyle}>Sync</h2>
-        <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
-          <button onClick={triggerSync} disabled={syncing} style={btnStyle}>
-            {syncing ? 'Syncing…' : 'Sync Now'}
-          </button>
-          {syncMsg && <span style={{ fontSize: '0.85rem', color: '#686860' }}>{syncMsg}</span>}
-        </div>
+            <div style={{ borderTop: '1px solid var(--rule)', marginBottom: 36 }} />
 
-        {/* Spotify import */}
-        <div style={{ marginTop: '1rem', display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
-          <label style={{ fontSize: '0.9rem' }}>
-            Spotify history JSON:
-            <input
-              type="file"
-              accept=".json"
-              multiple
-              style={{ marginLeft: '0.5rem' }}
-              onChange={e => setSpotifyFiles(e.target.files)}
-            />
-          </label>
-          <button onClick={importSpotify} disabled={importing || !spotifyFiles} style={btnStyle}>
-            {importing ? 'Importing…' : 'Import'}
-          </button>
-          {importMsg && <span style={{ fontSize: '0.85rem', color: '#686860' }}>{importMsg}</span>}
-        </div>
-      </section>
+            {/* ── Overview stats ─────────────────────────────────────────── */}
+            <section style={{ marginBottom: 48 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '24px 0' }}>
+                {[
+                  { value: stats.overview.totalListens.toLocaleString(), label: 'Total listens' },
+                  { value: stats.overview.estimatedHours != null ? `${stats.overview.estimatedHours}h` : '—', label: 'Est. hours' },
+                  { value: stats.overview.uniqueArtists.toLocaleString(), label: 'Unique artists' },
+                  { value: stats.overview.uniqueTracks.toLocaleString(), label: 'Unique tracks' },
+                  { value: stats.overview.uniqueAlbums.toLocaleString(), label: 'Unique records' },
+                  { value: stats.overview.avgDailyListens > 0 ? stats.overview.avgDailyListens.toFixed(1) : '—', label: 'Daily average' },
+                ].map(({ value, label }) => (
+                  <div key={label}>
+                    <div style={{ fontSize: 32, fontWeight: 700, letterSpacing: '-0.03em', lineHeight: 1 }}>
+                      {value}
+                    </div>
+                    <div style={{ fontSize: 10, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '0.08em', marginTop: 5 }}>
+                      {label}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
 
-      {/* Sync log */}
-      {syncLog.length > 0 && (
-        <section style={{ marginBottom: '2rem' }}>
-          <h2 style={sectionHeadingStyle}>Recent Syncs</h2>
-          <table style={tableStyle}>
-            <thead>
-              <tr>
-                <th style={thStyle}>Time</th>
-                <th style={thStyle}>Type</th>
-                <th style={thStyle}>Status</th>
-                <th style={{ ...thStyle, textAlign: 'right' }}>Added</th>
-              </tr>
-            </thead>
-            <tbody>
-              {syncLog.map(entry => (
-                <tr key={entry.id}>
-                  <td style={tdStyle}>{new Date(entry.started_at).toLocaleString()}</td>
-                  <td style={tdStyle}>{entry.sync_type}</td>
-                  <td style={{ ...tdStyle, color: entry.status === 'failed' ? '#c0392b' : '#27ae60' }}>{entry.status}</td>
-                  <td style={{ ...tdStyle, textAlign: 'right' }}>{entry.listens_added ?? '—'}</td>
-                </tr>
+            <div style={{ borderTop: '1px solid var(--rule)', marginBottom: 36 }} />
+
+            {/* ── The artists ────────────────────────────────────────────── */}
+            <section style={{ marginBottom: 48 }}>
+              <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 24 }}>
+                <h2 style={{ fontFamily: 'var(--serif)', fontSize: 24, fontWeight: 700 }}>The artists.</h2>
+                {stats.topArtists.length > 0 && (
+                  <span style={{ fontSize: 10, color: 'var(--muted)', letterSpacing: '0.1em', textTransform: 'uppercase' }}>
+                    Top Artists
+                  </span>
+                )}
+              </div>
+
+              {stats.topArtists.length === 0 ? (
+                <p style={{ fontSize: 13, color: 'var(--muted)' }}>No listening data yet for this period.</p>
+              ) : (
+                <>
+                  {/* Featured top 3 */}
+                  {featured.length > 0 && (
+                    <div style={{
+                      display: 'grid',
+                      gridTemplateColumns: `repeat(${Math.min(featured.length, 3)}, 1fr)`,
+                      gap: 2,
+                      marginBottom: 2,
+                    }}>
+                      {featured.map(artist => (
+                        <div key={artist.rank}>
+                          {artist.photoUrl ? (
+                            <div style={{ position: 'relative', aspectRatio: '3/4', overflow: 'hidden' }}>
+                              <Image
+                                src={artist.photoUrl}
+                                alt={artist.name}
+                                fill
+                                style={{ objectFit: 'cover', objectPosition: 'top center' }}
+                                sizes="(max-width: 768px) 33vw, 360px"
+                              />
+                            </div>
+                          ) : (
+                            <div style={{ aspectRatio: '3/4', background: '#E8E5DF', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                              <span style={{ fontSize: 48, fontWeight: 600, color: '#B0ADA6' }}>
+                                {artist.name.trim()[0]?.toUpperCase()}
+                              </span>
+                            </div>
+                          )}
+                          <div style={{ padding: '10px 0 16px' }}>
+                            <div style={{ fontSize: 10, color: 'var(--muted)', marginBottom: 3 }}>
+                              {String(artist.rank).padStart(2, '0')}
+                            </div>
+                            <div style={{ fontSize: 14, fontWeight: 600, letterSpacing: '-0.01em' }}>{artist.name}</div>
+                            <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
+                              {artist.listens} {artist.listens === 1 ? 'listen' : 'listens'}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Remaining artists list */}
+                  {remaining.map(artist => (
+                    <div key={artist.rank} style={{
+                      display: 'flex', alignItems: 'center',
+                      padding: '11px 0',
+                      borderTop: '1px solid var(--rule)',
+                    }}>
+                      <span style={{ fontSize: 11, color: 'var(--muted)', width: 28, flexShrink: 0 }}>
+                        {String(artist.rank).padStart(2, '0')}
+                      </span>
+                      <span style={{ flex: 1, fontSize: 14, fontWeight: 500 }}>{artist.name}</span>
+                      <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+                        <strong style={{ color: 'var(--ink)', fontWeight: 600, marginRight: 4 }}>{artist.listens}</strong>
+                        listens
+                      </span>
+                    </div>
+                  ))}
+                </>
+              )}
+            </section>
+
+            <div style={{ borderTop: '1px solid var(--rule)', marginBottom: 36 }} />
+
+            {/* ── On repeat ──────────────────────────────────────────────── */}
+            <section style={{ marginBottom: 48 }}>
+              <h2 style={{ fontFamily: 'var(--serif)', fontSize: 24, fontWeight: 700, marginBottom: 20 }}>
+                On repeat.
+              </h2>
+              {topTracks.length === 0 ? (
+                <p style={{ fontSize: 13, color: 'var(--muted)' }}>No tracks yet.</p>
+              ) : topTracks.map((track, i) => (
+                <div key={track.rank} style={{
+                  display: 'flex', alignItems: 'center', gap: 14,
+                  padding: '12px 0',
+                  borderTop: i === 0 ? '1px solid var(--rule)' : undefined,
+                  borderBottom: '1px solid var(--rule)',
+                }}>
+                  <span style={{ fontSize: 11, color: 'var(--muted)', width: 20, flexShrink: 0 }}>
+                    {String(track.rank).padStart(2, '0')}
+                  </span>
+                  <div style={{ flexShrink: 0 }}>
+                    {track.artworkUrl ? (
+                      <Image src={track.artworkUrl} alt={track.trackName} width={40} height={40}
+                        style={{ objectFit: 'cover', display: 'block' }} />
+                    ) : (
+                      <ArtworkPlaceholder size={40} />
+                    )}
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, letterSpacing: '-0.01em', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {track.trackName}
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 1 }}>{track.artistName}</div>
+                  </div>
+                  <span style={{ fontSize: 12, color: 'var(--muted)', flexShrink: 0 }}>
+                    <strong style={{ color: 'var(--ink)', fontWeight: 600, marginRight: 4 }}>{track.listens}</strong>
+                    {track.listens === 1 ? 'play' : 'plays'}
+                  </span>
+                </div>
               ))}
-            </tbody>
-          </table>
-        </section>
-      )}
+            </section>
+
+            <div style={{ borderTop: '1px solid var(--rule)', marginBottom: 36 }} />
+
+            {/* ── The records ────────────────────────────────────────────── */}
+            <section style={{ marginBottom: 48 }}>
+              <h2 style={{ fontFamily: 'var(--serif)', fontSize: 24, fontWeight: 700, marginBottom: 20 }}>
+                The records.
+              </h2>
+              {topAlbums.length === 0 ? (
+                <p style={{ fontSize: 13, color: 'var(--muted)' }}>No albums yet.</p>
+              ) : (
+                <div style={{
+                  display: 'grid',
+                  gridTemplateColumns: `repeat(${Math.min(topAlbums.length, 3)}, 1fr)`,
+                  gap: 2,
+                }}>
+                  {topAlbums.map(album => (
+                    <div key={album.rank}>
+                      {album.artworkUrl ? (
+                        <div style={{ position: 'relative', aspectRatio: '1/1' }}>
+                          <Image src={album.artworkUrl} alt={album.albumName} fill
+                            style={{ objectFit: 'cover' }} sizes="(max-width: 768px) 33vw, 360px" />
+                        </div>
+                      ) : (
+                        <div style={{ aspectRatio: '1/1', background: '#E8E5DF', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                          <ArtworkPlaceholder size={56} />
+                        </div>
+                      )}
+                      <div style={{ padding: '10px 0 16px' }}>
+                        <div style={{ fontSize: 13, fontWeight: 600, letterSpacing: '-0.01em' }}>{album.albumName}</div>
+                        <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>{album.artistName}</div>
+                        <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 1 }}>
+                          {album.listens} {album.listens === 1 ? 'listen' : 'listens'}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <div style={{ borderTop: '1px solid var(--rule)', marginBottom: 36 }} />
+
+            {/* ── Listening habits ───────────────────────────────────────── */}
+            <section style={{ marginBottom: 48 }}>
+              <h2 style={{ fontFamily: 'var(--serif)', fontSize: 24, fontWeight: 700, marginBottom: 6 }}>
+                Listening habits.
+              </h2>
+              <p style={{ fontSize: 10, color: 'var(--muted)', letterSpacing: '0.1em', textTransform: 'uppercase', marginBottom: 20 }}>
+                Activity by hour
+              </p>
+              <HourChart data={hourData} />
+            </section>
+
+            <div style={{ borderTop: '1px solid var(--rule)', marginBottom: 36 }} />
+
+            {/* ── New in Rotation ────────────────────────────────────────── */}
+            <section style={{ marginBottom: 36 }}>
+              <h2 style={{ fontFamily: 'var(--serif)', fontSize: 24, fontWeight: 700, marginBottom: 10 }}>
+                New in Rotation.
+              </h2>
+              <p style={{ fontSize: 13, color: 'var(--muted)', lineHeight: 1.6 }}>
+                Your listening story is just beginning. Discoveries will appear here as your archive grows.
+              </p>
+            </section>
+
+            <div style={{ borderTop: '1px solid var(--rule)', marginBottom: 36 }} />
+
+            {/* ── Back in Rotation ───────────────────────────────────────── */}
+            <section style={{ marginBottom: 48 }}>
+              <h2 style={{ fontFamily: 'var(--serif)', fontSize: 24, fontWeight: 700, marginBottom: 10 }}>
+                Back in Rotation.
+              </h2>
+              <p style={{ fontSize: 13, color: 'var(--muted)', lineHeight: 1.6 }}>
+                Returning favorites will appear once enough listening history has accumulated.
+              </p>
+            </section>
+
+            <div style={{ borderTop: '1px solid var(--rule)', marginBottom: 36 }} />
+
+            {/* ── Sync controls (utility section) ───────────────────────── */}
+            <section style={{ marginBottom: 24 }}>
+              <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+                <button onClick={triggerSync} disabled={syncing} style={utilBtn}>
+                  {syncing ? 'Syncing…' : 'Sync Now'}
+                </button>
+                <label style={{ cursor: 'pointer' }}>
+                  <span style={{ ...utilBtn, display: 'inline-block' }}>Import Spotify History</span>
+                  <input ref={fileInputRef} type="file" accept=".json" multiple style={{ display: 'none' }}
+                    onChange={e => setSpotifyFiles(e.target.files)} />
+                </label>
+                {spotifyFiles && spotifyFiles.length > 0 && (
+                  <button onClick={importSpotify} disabled={importing} style={utilBtn}>
+                    {importing ? 'Importing…' : `Upload ${spotifyFiles.length} file${spotifyFiles.length > 1 ? 's' : ''}`}
+                  </button>
+                )}
+                {syncMsg && <span style={{ fontSize: 12, color: 'var(--muted)' }}>{syncMsg}</span>}
+              </div>
+            </section>
+          </>
+        )
+      })()}
     </div>
   )
 }
 
-function StatCard({ label, value }: { label: string; value: string }) {
-  return (
-    <div style={{ background: '#F7F5EF', border: '1px solid #D8D5CC', borderRadius: 4, padding: '0.75rem 1rem' }}>
-      <div style={{ fontSize: '0.75rem', color: '#686860', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{label}</div>
-      <div style={{ fontSize: '1.4rem', fontWeight: 700, marginTop: '0.25rem' }}>{value}</div>
-    </div>
-  )
+const chevronBtn: React.CSSProperties = {
+  background: 'none', border: 'none', cursor: 'pointer',
+  fontSize: 22, color: 'var(--muted)', padding: '0 4px',
+  lineHeight: 1,
 }
 
-const navBtnStyle: CSSProperties = {
-  background: 'none', border: '1px solid #D8D5CC', borderRadius: 3,
-  padding: '0.25rem 0.75rem', cursor: 'pointer', fontSize: '0.85rem', color: '#292923',
-}
-const btnStyle: CSSProperties = {
-  background: '#292923', color: '#F7F5EF', border: 'none',
-  borderRadius: 3, padding: '0.4rem 1rem', cursor: 'pointer', fontSize: '0.85rem',
-}
-const sectionHeadingStyle: CSSProperties = {
-  fontFamily: 'serif', fontSize: '1.2rem', marginBottom: '0.75rem', marginTop: 0,
-}
-const tableStyle: CSSProperties = {
-  width: '100%', borderCollapse: 'collapse', fontSize: '0.875rem',
-}
-const thStyle: CSSProperties = {
-  textAlign: 'left', fontWeight: 600, padding: '0.4rem 0.5rem',
-  borderBottom: '1px solid #D8D5CC', color: '#686860', fontSize: '0.75rem', textTransform: 'uppercase',
-}
-const tdStyle: CSSProperties = {
-  padding: '0.4rem 0.5rem', borderBottom: '1px solid #D8D5CC',
-}
-const comingSoonStyle: CSSProperties = {
-  background: '#F7F5EF', border: '1px solid #D8D5CC', borderRadius: 4,
-  padding: '1.5rem', marginBottom: '1.5rem',
-}
-const comingSoonBadgeStyle: CSSProperties = {
-  background: '#F7F5EF', border: '1px solid #D8D5CC', borderRadius: 3,
-  padding: '0.4rem 0.75rem', fontSize: '0.85rem', color: '#686860',
+const utilBtn: React.CSSProperties = {
+  background: 'none',
+  border: '1px solid var(--rule)',
+  borderRadius: 2,
+  padding: '6px 14px',
+  fontSize: 11,
+  cursor: 'pointer',
+  color: 'var(--muted)',
+  letterSpacing: '0.04em',
 }

@@ -12,11 +12,10 @@ export async function getStats(period: Period, options: StatsOptions = {}): Prom
   const start = period.start.toISOString()
   const end = period.end.toISOString()
 
-  // All queries scoped to this period
   const { data: listens } = await db
     .from('listens')
     .select(`
-      listened_at, track_name, artist_name, album_name,
+      id, listened_at, track_name, artist_name, album_name,
       recording_mbid, artist_mbid, release_group_mbid, source
     `)
     .gte('listened_at', start)
@@ -29,12 +28,12 @@ export async function getStats(period: Period, options: StatsOptions = {}): Prom
   const [overview, topArtists, topTracks, topAlbums, temporal, discovery, diversity, records] =
     await Promise.all([
       computeOverview(db, listens, period, timezone),
-      computeTopArtists(db, listens, topN),
+      computeTopArtists(db, listens, topN, start, end),
       computeTopTracks(db, listens, topN),
       computeTopAlbums(db, listens, topN),
       computeTemporal(listens, period, timezone),
       computeDiscovery(db, listens, period),
-      computeDiversity(listens),
+      computeDiversity(db, listens, start, end),
       computeRecords(listens, period, timezone),
     ])
 
@@ -67,39 +66,45 @@ export async function getStats(period: Period, options: StatsOptions = {}): Prom
 async function computeOverview(db: any, listens: any[], period: Period, timezone: string) {
   const totalListens = listens.length
 
-  // Duration coverage and estimated time
-  const withDuration = listens.filter(l => l.duration_ms != null)
-  const durationCoverage = totalListens > 0 ? withDuration.length / totalListens : 0
+  const { data: durationData } = await db
+    .from('listens')
+    .select('tracks(duration_ms)')
+    .gte('listened_at', period.start.toISOString())
+    .lt('listened_at', period.end.toISOString())
+    .not('recording_mbid', 'is', null)
 
-  let estimatedMs: number | null = null
-  if (durationCoverage > 0) {
-    const { data: durationData } = await db
-      .from('listens')
-      .select('tracks(duration_ms)')
-      .gte('listened_at', period.start.toISOString())
-      .lt('listened_at', period.end.toISOString())
-      .not('recording_mbid', 'is', null)
+  const estimatedMs = durationData
+    ?.reduce((sum: number, row: { tracks?: { duration_ms?: number } | null }) =>
+      sum + (row.tracks?.duration_ms ?? 0), 0) ?? 0
 
-    estimatedMs = durationData
-      ?.reduce((sum: number, row: { tracks?: { duration_ms?: number } }) =>
-        sum + (row.tracks?.duration_ms ?? 0), 0) ?? null
-  }
+  const estimatedMinutes = estimatedMs > 0 ? Math.round(estimatedMs / 60000) : null
+  const estimatedHours = estimatedMs > 0 ? Math.round(estimatedMs / 3600000 * 10) / 10 : null
 
-  const estimatedMinutes = estimatedMs ? Math.round(estimatedMs / 60000) : null
-  const estimatedHours = estimatedMs ? Math.round(estimatedMs / 3600000 * 10) / 10 : null
-
-  // Unique counts
   const uniqueTracks = new Set(listens.map(l => l.recording_mbid ?? `${l.track_name}::${l.artist_name}`)).size
-  const uniqueArtists = new Set(listens.map(l => l.artist_mbid ?? l.artist_name)).size
   const uniqueAlbums = new Set(listens.map(l => l.release_group_mbid ?? l.album_name).filter(Boolean)).size
 
-  // Days in period
-  const msInPeriod = period.end.getTime() - period.start.getTime()
-  const daysInPeriod = Math.max(1, msInPeriod / 86400000)
-  const avgDailyListens = Math.round((totalListens / daysInPeriod) * 10) / 10
-  const avgDailyMinutes = estimatedMinutes ? Math.round(estimatedMinutes / daysInPeriod * 10) / 10 : null
+  // Unique artists: count distinct entries in listen_artist_credits for this period
+  const listenIds = listens.map(l => l.id)
+  const { data: creditRows } = await db
+    .from('listen_artist_credits')
+    .select('artist_mbid, artist_name')
+    .in('listen_id', listenIds)
+  const uniqueArtists = new Set(
+    (creditRows ?? []).map((c: { artist_mbid: string | null; artist_name: string }) =>
+      c.artist_mbid ?? c.artist_name
+    )
+  ).size
 
-  // Most active day
+  // Use elapsed tracked days (not future days) for average
+  const trackingStart = period.trackingStartDate ?? period.start
+  const now = new Date()
+  const effectiveEnd = period.end < now ? period.end : now
+  const elapsedMs = effectiveEnd.getTime() - trackingStart.getTime()
+  const elapsedDays = Math.max(1, elapsedMs / 86400000)
+
+  const avgDailyListens = Math.round((totalListens / elapsedDays) * 10) / 10
+  const avgDailyMinutes = estimatedMinutes ? Math.round(estimatedMinutes / elapsedDays * 10) / 10 : null
+
   const byDate: Record<string, number> = {}
   for (const l of listens) {
     const date = new Date(l.listened_at).toLocaleDateString('en-CA', { timeZone: timezone })
@@ -107,11 +112,10 @@ async function computeOverview(db: any, listens: any[], period: Period, timezone
   }
   const mostActiveDay = Object.entries(byDate).sort((a, b) => b[1] - a[1])[0]
 
-  // Most active hour
   const byHour: Record<number, number> = {}
   for (const l of listens) {
-    const hour = new Date(l.listened_at).toLocaleString('en-US', { hour: 'numeric', hour12: false, timeZone: timezone })
-    const h = parseInt(hour) % 24
+    const zoned = toZonedTime(new Date(l.listened_at), timezone)
+    const h = zoned.getHours()
     byHour[h] = (byHour[h] ?? 0) + 1
   }
   const mostActiveHour = Object.entries(byHour).sort((a, b) => b[1] - a[1])[0]
@@ -120,7 +124,7 @@ async function computeOverview(db: any, listens: any[], period: Period, timezone
     totalListens,
     estimatedMinutes,
     estimatedHours,
-    durationCoverage,
+    durationCoverage: 0,
     uniqueTracks,
     uniqueArtists,
     uniqueAlbums,
@@ -131,20 +135,29 @@ async function computeOverview(db: any, listens: any[], period: Period, timezone
   }
 }
 
+// Artist aggregation via listen_artist_credits — each credited artist gets +1 per listen.
+// This correctly handles collaborations (Gorillaz + Bobby Womack → both get credit)
+// without inflating the total listen count.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function computeTopArtists(db: any, listens: any[], topN: number): Promise<TopArtist[]> {
-  // Count by artist MBID (falling back to artist_name)
+async function computeTopArtists(db: any, listens: any[], topN: number, start: string, end: string): Promise<TopArtist[]> {
+  const listenIds = listens.map(l => l.id)
+  if (listenIds.length === 0) return []
+
+  const { data: creditRows } = await db
+    .from('listen_artist_credits')
+    .select('artist_mbid, artist_name')
+    .in('listen_id', listenIds)
+
   const counts: Record<string, { name: string; mbid: string | null; count: number }> = {}
-  for (const l of listens) {
-    const key = l.artist_mbid ?? l.artist_name
-    if (!counts[key]) counts[key] = { name: l.artist_name, mbid: l.artist_mbid ?? null, count: 0 }
+  for (const c of creditRows ?? []) {
+    const key = c.artist_mbid ?? c.artist_name
+    if (!counts[key]) counts[key] = { name: c.artist_name, mbid: c.artist_mbid ?? null, count: 0 }
     counts[key].count++
   }
 
   const sorted = Object.values(counts).sort((a, b) => b.count - a.count).slice(0, topN)
   const total = listens.length
 
-  // Fetch photo URLs for entities that have MBIDs
   const mbids = sorted.map(a => a.mbid).filter(Boolean)
   const { data: artistData } = mbids.length > 0
     ? await db.from('artists').select('artist_mbid, photo_url').in('artist_mbid', mbids)
@@ -157,7 +170,7 @@ async function computeTopArtists(db: any, listens: any[], topN: number): Promise
     artistMbid: a.mbid,
     name: a.name,
     listens: a.count,
-    estimatedMinutes: null, // computed separately when needed for detail views
+    estimatedMinutes: null,
     sharePercent: Math.round((a.count / total) * 1000) / 10,
     photoUrl: a.mbid ? (photoMap[a.mbid] ?? null) : null,
     rank: i + 1,
@@ -167,27 +180,35 @@ async function computeTopArtists(db: any, listens: any[], topN: number): Promise
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function computeTopTracks(db: any, listens: any[], topN: number): Promise<TopTrack[]> {
-  const counts: Record<string, { trackName: string; artistName: string; mbid: string | null; count: number }> = {}
+  const counts: Record<string, { trackName: string; artistName: string; mbid: string | null; rgMbid: string | null; count: number }> = {}
   for (const l of listens) {
     const key = l.recording_mbid ?? `${l.track_name}::${l.artist_name}`
-    if (!counts[key]) counts[key] = { trackName: l.track_name, artistName: l.artist_name, mbid: l.recording_mbid ?? null, count: 0 }
+    if (!counts[key]) counts[key] = {
+      trackName: l.track_name,
+      artistName: l.artist_name,
+      mbid: l.recording_mbid ?? null,
+      rgMbid: l.release_group_mbid ?? null,
+      count: 0,
+    }
     counts[key].count++
   }
 
   const sorted = Object.values(counts).sort((a, b) => b.count - a.count).slice(0, topN)
-  const mbids = sorted.map(t => t.mbid).filter(Boolean)
-  const { data: trackData } = mbids.length > 0
-    ? await db.from('tracks').select('recording_mbid, artwork_url').in('recording_mbid', mbids)
+
+  // Artwork comes from albums table (via release_group_mbid), not tracks table
+  const rgMbids = sorted.map(t => t.rgMbid).filter(Boolean)
+  const { data: albumData } = rgMbids.length > 0
+    ? await db.from('albums').select('release_group_mbid, artwork_url').in('release_group_mbid', rgMbids)
     : { data: [] }
 
   const artworkMap: Record<string, string | null> = {}
-  for (const t of trackData ?? []) artworkMap[t.recording_mbid] = t.artwork_url
+  for (const a of albumData ?? []) artworkMap[a.release_group_mbid] = a.artwork_url
 
   return sorted.map((t, i) => ({
     recordingMbid: t.mbid,
     trackName: t.trackName,
     artistName: t.artistName,
-    artworkUrl: t.mbid ? (artworkMap[t.mbid] ?? null) : null,
+    artworkUrl: t.rgMbid ? (artworkMap[t.rgMbid] ?? null) : null,
     listens: t.count,
     estimatedMinutes: null,
     rank: i + 1,
@@ -201,7 +222,13 @@ async function computeTopAlbums(db: any, listens: any[], topN: number): Promise<
   for (const l of listens) {
     if (!l.album_name && !l.release_group_mbid) continue
     const key = l.release_group_mbid ?? l.album_name
-    if (!counts[key]) counts[key] = { albumName: l.album_name ?? '', artistName: l.artist_name, mbid: l.release_group_mbid ?? null, count: 0, tracks: new Set() }
+    if (!counts[key]) counts[key] = {
+      albumName: l.album_name ?? '',
+      artistName: l.artist_name,
+      mbid: l.release_group_mbid ?? null,
+      count: 0,
+      tracks: new Set(),
+    }
     counts[key].count++
     if (l.recording_mbid) counts[key].tracks.add(l.recording_mbid)
   }
@@ -238,7 +265,6 @@ function computeTemporal(listens: any[], period: Period, timezone: string): Temp
     const d = new Date(l.listened_at)
     const zoned = toZonedTime(d, timezone)
     const hour = zoned.getHours()
-    // getDay() returns 0=Sun; convert to Mon=0
     const dow = (zoned.getDay() + 6) % 7
     const date = d.toLocaleDateString('en-CA', { timeZone: timezone })
 
@@ -248,7 +274,6 @@ function computeTemporal(listens: any[], period: Period, timezone: string): Temp
     byDate[date] = (byDate[date] ?? 0) + 1
   }
 
-  // Build cumulative
   const sortedDates = Object.entries(byDate).sort(([a], [b]) => a.localeCompare(b))
   let running = 0
   const cumulative = sortedDates.map(([date, count]) => {
@@ -271,7 +296,6 @@ async function computeDiscovery(db: any, listens: any[], period: Period): Promis
   const trackIds = [...new Set(listens.map(l => l.recording_mbid ?? `${l.track_name}::${l.artist_name}`))]
   const albumIds = [...new Set(listens.map(l => l.release_group_mbid).filter(Boolean))]
 
-  // Count entities first heard within this period
   const { data: artistSummaries } = await db
     .from('entity_listen_summary')
     .select('entity_id, first_listened_at')
@@ -307,20 +331,34 @@ async function computeDiscovery(db: any, listens: any[], period: Period): Promis
   }
 }
 
+// Diversity uses fractional attribution: a listen to N artists contributes 1/N to each
+// for Shannon entropy and concentration calculations.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function computeDiversity(listens: any[]): DiversityStats {
-  const counts: Record<string, number> = {}
-  for (const l of listens) {
-    const key = l.artist_mbid ?? l.artist_name
-    counts[key] = (counts[key] ?? 0) + 1
+async function computeDiversity(db: any, listens: any[], start: string, end: string): Promise<DiversityStats> {
+  const listenIds = listens.map((l: { id: string }) => l.id)
+  const { data: creditRows } = await db
+    .from('listen_artist_credits')
+    .select('listen_id, artist_mbid, artist_name')
+    .in('listen_id', listenIds)
+
+  // Count credits per listen to compute fractional shares
+  const creditsPerListen: Record<string, number> = {}
+  for (const c of creditRows ?? []) {
+    creditsPerListen[c.listen_id] = (creditsPerListen[c.listen_id] ?? 0) + 1
+  }
+
+  const fractionalCounts: Record<string, number> = {}
+  for (const c of creditRows ?? []) {
+    const key = c.artist_mbid ?? c.artist_name
+    const share = 1 / (creditsPerListen[c.listen_id] ?? 1)
+    fractionalCounts[key] = (fractionalCounts[key] ?? 0) + share
   }
 
   const total = listens.length
-  const sorted = Object.values(counts).sort((a, b) => b - a)
+  const sorted = Object.values(fractionalCounts).sort((a, b) => b - a)
   const top5 = sorted.slice(0, 5).reduce((s, c) => s + c, 0)
   const top10 = sorted.slice(0, 10).reduce((s, c) => s + c, 0)
 
-  // Shannon entropy
   let entropy = 0
   for (const c of sorted) {
     const p = c / total
@@ -343,7 +381,6 @@ function computeRecords(listens: any[], period: Period, timezone: string): Perso
   for (const l of listens) {
     const date = new Date(l.listened_at).toLocaleDateString('en-CA', { timeZone: timezone })
     byDate[date] = (byDate[date] ?? 0) + 1
-
     const key = l.recording_mbid ?? `${l.track_name}::${l.artist_name}`
     if (!byTrack[key]) byTrack[key] = { trackName: l.track_name, artistName: l.artist_name, count: 0 }
     byTrack[key].count++
@@ -352,16 +389,13 @@ function computeRecords(listens: any[], period: Period, timezone: string): Perso
   const mostActiveDay = Object.entries(byDate).sort((a, b) => b[1] - a[1])[0]
   const mostRepeated = Object.values(byTrack).sort((a, b) => b.count - a.count)[0]
 
-  // Consecutive daily streak
   const dates = Object.keys(byDate).sort()
   let maxStreak = 0, currentStreak = 0, streakStart = dates[0], streakEnd = dates[0]
   let tempStart = dates[0]
 
   for (let i = 0; i < dates.length; i++) {
     if (i === 0) { currentStreak = 1; continue }
-    const prev = new Date(dates[i - 1])
-    const curr = new Date(dates[i])
-    const diff = (curr.getTime() - prev.getTime()) / 86400000
+    const diff = (new Date(dates[i]).getTime() - new Date(dates[i - 1]).getTime()) / 86400000
     if (diff === 1) {
       currentStreak++
     } else {
@@ -381,7 +415,6 @@ function computeRecords(listens: any[], period: Period, timezone: string): Perso
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function computeComparison(db: any, period: Period, currentListens: number, currentMinutes: number | null, topArtists: TopArtist[], timezone: string): Promise<PeriodComparison | null> {
-  // Calculate equivalent previous period
   const periodMs = period.end.getTime() - period.start.getTime()
   const prevEnd = period.start
   const prevStart = new Date(prevEnd.getTime() - periodMs)
@@ -398,7 +431,6 @@ async function computeComparison(db: any, period: Period, currentListens: number
   const delta = currentListens - prevTotal
   const deltaPercent = prevTotal > 0 ? Math.round((delta / prevTotal) * 1000) / 10 : 0
 
-  // Find artist that entered top 5 this period vs previous
   const prevCounts: Record<string, number> = {}
   for (const l of prevListens) {
     const key = l.artist_mbid ?? l.artist_name
@@ -407,15 +439,10 @@ async function computeComparison(db: any, period: Period, currentListens: number
   const prevTop5 = new Set(
     Object.entries(prevCounts).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k]) => k)
   )
-  const currentTop5Key = topArtists.slice(0, 5).map(a => a.artistMbid ?? a.name)
   const newTopArtist = topArtists.find(a => !prevTop5.has(a.artistMbid ?? a.name))?.name ?? null
 
   return {
-    previousPeriod: {
-      start: prevStart.toISOString(),
-      end: prevEnd.toISOString(),
-      isPartialComparison: false,
-    },
+    previousPeriod: { start: prevStart.toISOString(), end: prevEnd.toISOString(), isPartialComparison: false },
     listensDelta: delta,
     listensDeltaPercent: deltaPercent,
     minutesDelta: null,

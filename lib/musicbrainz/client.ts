@@ -1,8 +1,9 @@
+import { createHash } from 'crypto'
+
 const MB_BASE = 'https://musicbrainz.org/ws/2'
 const CAA_BASE = 'https://coverartarchive.org'
-const UA = 'TheListeningArchive/0.1 (theoauyeung@gmail.com)'
+const UA = 'TayMusicDB/0.1 (theoauyeung@gmail.com)'
 
-// MusicBrainz requires 1 req/sec
 const MB_DELAY_MS = 1100
 
 export function mbDelay() {
@@ -20,8 +21,12 @@ async function mbFetch<T>(path: string): Promise<T> {
 export interface MBRecording {
   id: string
   title: string
-  length?: number                               // ms
-  'artist-credit'?: Array<{ artist: { id: string; name: string } }>
+  length?: number
+  'artist-credit'?: Array<{
+    name?: string               // credited name (may differ from artist.name)
+    joinphrase?: string
+    artist: { id: string; name: string }
+  }>
   releases?: Array<{
     id: string
     title: string
@@ -47,7 +52,6 @@ export async function fetchArtist(mbid: string): Promise<MBArtist> {
   return mbFetch<MBArtist>(`/artist/${mbid}?inc=tags+url-rels&fmt=json`)
 }
 
-// Cover Art Archive — returns direct image URL or null
 export async function fetchCoverArtUrl(releaseGroupMbid: string): Promise<string | null> {
   try {
     const res = await fetch(`${CAA_BASE}/release-group/${releaseGroupMbid}`, {
@@ -55,16 +59,18 @@ export async function fetchCoverArtUrl(releaseGroupMbid: string): Promise<string
       redirect: 'follow',
     })
     if (!res.ok) return null
-    const data = await res.json() as { images?: Array<{ front?: boolean; image: string; thumbnails?: { 500?: string; 'small'?: string } }> }
+    const data = await res.json() as {
+      images?: Array<{ front?: boolean; image: string; thumbnails?: { 500?: string; small?: string } }>
+    }
     const front = data.images?.find(img => img.front) ?? data.images?.[0]
-    // Prefer 500px thumbnail for performance; fall back to full image
     return front?.thumbnails?.['500'] ?? front?.thumbnails?.small ?? front?.image ?? null
   } catch {
     return null
   }
 }
 
-// Wikidata artist photo via Wikidata Q-ID
+// Wikidata artist photo — P18 image property → Wikimedia Commons URL
+// Uses Node.js crypto for MD5 (Web Crypto API does not support MD5)
 export async function fetchArtistPhotoUrl(wikidataId: string): Promise<{ url: string; attribution: string } | null> {
   try {
     const res = await fetch(
@@ -75,30 +81,25 @@ export async function fetchArtistPhotoUrl(wikidataId: string): Promise<{ url: st
     const data = await res.json() as {
       entities: Record<string, {
         claims?: {
-          P18?: Array<{ mainsnak: { datavalue?: { value: { value: string } } } }>
+          P18?: Array<{ mainsnak: { datavalue?: { value: string | { value: string } } } }>
         }
       }>
     }
     const entity = data.entities[wikidataId]
-    const fileNameRaw = entity?.claims?.P18?.[0]?.mainsnak?.datavalue?.value?.value
+    const raw = entity?.claims?.P18?.[0]?.mainsnak?.datavalue?.value
+    if (!raw) return null
+
+    // P18 value can be a plain string or an object with a value property
+    const fileNameRaw = typeof raw === 'string' ? raw : (raw as { value: string }).value
     if (!fileNameRaw) return null
 
-    // Construct Wikimedia Commons URL from filename
     const fileName = fileNameRaw.replace(/ /g, '_')
-    const md5 = await computeMd5Prefix(fileName)
-    const url = `https://upload.wikimedia.org/wikipedia/commons/${md5[0]}/${md5.substring(0, 2)}/${fileName}`
+    // Wikimedia Commons uses MD5 hash of filename to construct the CDN path
+    const md5 = createHash('md5').update(fileName).digest('hex')
+    const url = `https://upload.wikimedia.org/wikipedia/commons/${md5[0]}/${md5.substring(0, 2)}/${encodeURIComponent(fileName)}`
 
     return { url, attribution: `Wikimedia Commons / ${wikidataId}` }
   } catch {
     return null
   }
-}
-
-// MD5 prefix computation for Wikimedia Commons URL structure
-async function computeMd5Prefix(filename: string): Promise<string> {
-  const encoder = new TextEncoder()
-  const data = encoder.encode(filename)
-  const hashBuffer = await crypto.subtle.digest('MD5', data)
-  const hashArray = Array.from(new Uint8Array(hashBuffer))
-  return hashArray.map(b => b.toString(16).padStart(2, '0')).join('')
 }
