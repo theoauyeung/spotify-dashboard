@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { revalidatePath } from 'next/cache'
 import { createServerClient } from '@/lib/supabase/server'
 import { ingestBatch } from '@/lib/listenbrainz/ingest'
 import { fetchListens, delay } from '@/lib/listenbrainz/client'
@@ -77,6 +78,11 @@ export async function POST() {
       max_ts_synced: maxTsSynced,
       error_message: errorMessage,
     }).eq('id', logId)
+  }
+
+  // Invalidate Next.js route cache so the dashboard reflects new data immediately
+  if (!errorMessage && totalCanonical > 0) {
+    revalidatePath('/', 'layout')
   }
 
   return NextResponse.json({

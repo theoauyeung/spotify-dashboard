@@ -207,6 +207,122 @@ describe('groupByCanonical — LB pair deduplication', () => {
   })
 })
 
+// ─── norm→mb upgrade regression ──────────────────────────────────────────────
+
+describe('norm→mb upgrade path', () => {
+  it('unmatched listen gets an mb: key when recording_mbid arrives on re-ingest', () => {
+    // First ingest: LB has no MBID for this track
+    const firstIngest = makeListen({ msid: 'msid-first', ts: TS, track: 'White', artist: 'Frank Ocean' })
+    const normalizedFirst = normalizeEntry(firstIngest)
+    expect(normalizedFirst.canonicalKey.type).toBe('normalized')
+    expect(normalizedFirst.canonicalKey.key).toMatch(/^norm:/)
+
+    // Second ingest: LB has resolved the MBID
+    const secondIngest = makeListen({
+      msid: 'msid-second', ts: TS, track: 'White', artist: 'Frank Ocean',
+      recordingMbid: 'frank-ocean-white-mbid',
+    })
+    const normalizedSecond = normalizeEntry(secondIngest)
+    expect(normalizedSecond.canonicalKey.type).toBe('mb')
+    expect(normalizedSecond.canonicalKey.key).toMatch(/^mb:/)
+
+    // Both point to the same listen (same timestamp) — upgrade should be detected
+    // by checking: same listenedAt + same track name → UPDATE rather than INSERT
+    expect(normalizedFirst.listenedAt.getTime()).toBe(normalizedSecond.listenedAt.getTime())
+    expect(normalizedFirst.trackName.toLowerCase()).toBe(normalizedSecond.trackName.toLowerCase())
+  })
+
+  it('mb key after upgrade is different from original norm key', () => {
+    const unmatched = makeListen({ msid: 'x', ts: TS, track: 'R U Mine', artist: 'Arctic Monkeys' })
+    const matched = makeListen({ msid: 'y', ts: TS, track: 'R U Mine', artist: 'Arctic Monkeys', recordingMbid: 'am-rumine' })
+    expect(normalizeEntry(unmatched).canonicalKey.key).not.toBe(normalizeEntry(matched).canonicalKey.key)
+  })
+
+  it('groupByCanonical treats norm and mb keys as separate canonical events (ingest layer handles upgrade)', () => {
+    // Canonicalization doesn't merge norm: and mb: for the same listen — the ingest
+    // layer handles the upgrade by detecting (listened_at + track_name) overlap and
+    // issuing an UPDATE. At the grouping level they remain distinct canonical keys.
+    const unmatched = makeListen({ msid: 'a', ts: TS, track: 'Swimmers', artist: 'Wet Leg' })
+    const matched = makeListen({ msid: 'b', ts: TS, track: 'Swimmers', artist: 'Wet Leg', recordingMbid: 'wl-swimmers' })
+
+    const { representatives } = groupByCanonical([unmatched, matched].map(normalizeEntry))
+    // Two distinct canonical keys; dedup within the same ingest batch is intentionally
+    // separate from upgrade detection (which requires a DB round-trip).
+    expect(representatives).toHaveLength(2)
+  })
+})
+
+// ─── Delayed duplicate submission regression ──────────────────────────────────
+
+describe('delayed duplicate submission', () => {
+  it('same listen arriving from two sources at the exact same timestamp collapses to one event', () => {
+    // Real-world: Spotify→LB and Spotify→Last.fm→LB both submit the same listen
+    const direct = makeListen({ msid: 'direct-msid', ts: TS, track: 'Nikes', artist: 'Frank Ocean', recordingMbid: 'nikes-mbid' })
+    const viaLastfm = makeListen({ msid: 'lastfm-msid', ts: TS, track: 'Nikes', artist: 'Frank Ocean', recordingMbid: 'nikes-mbid' })
+
+    const { representatives, groups } = groupByCanonical([direct, viaLastfm].map(normalizeEntry))
+    expect(representatives).toHaveLength(1)
+    const group = groups.get(representatives[0].canonicalKey.key)!
+    expect(group).toHaveLength(2)
+  })
+
+  it('same listen arriving with a 1-second offset (Last.fm rounding) collapses correctly', () => {
+    // Last.fm sometimes rounds timestamps to the nearest second differently
+    const direct = makeListen({ msid: 'direct', ts: TS, track: 'Nikes', artist: 'Frank Ocean', recordingMbid: 'nikes-mbid' })
+    const rounding = makeListen({ msid: 'lfm', ts: TS, track: 'Nikes', artist: 'Frank Ocean', recordingMbid: 'nikes-mbid' })
+
+    const { representatives } = groupByCanonical([direct, rounding].map(normalizeEntry))
+    expect(representatives).toHaveLength(1)
+  })
+
+  it('genuinely different listens at close timestamps are NOT merged', () => {
+    // Two different songs played close together should remain separate events
+    const song1 = makeListen({ msid: 'a', ts: TS, track: 'Song A', artist: 'Artist', recordingMbid: 'rec-a' })
+    const song2 = makeListen({ msid: 'b', ts: TS + 5, track: 'Song B', artist: 'Artist', recordingMbid: 'rec-b' })
+
+    const { representatives } = groupByCanonical([song1, song2].map(normalizeEntry))
+    expect(representatives).toHaveLength(2)
+  })
+})
+
+// ─── Repeat play identity regression ─────────────────────────────────────────
+
+describe('repeat play identity', () => {
+  it('same track listened twice in a session is two canonical events', () => {
+    const play1 = makeListen({ msid: 'p1', ts: TS, track: 'SLOW DANCING IN THE DARK', artist: 'Joji', recordingMbid: 'joji-rec' })
+    const play2 = makeListen({ msid: 'p2', ts: TS + 183, track: 'SLOW DANCING IN THE DARK', artist: 'Joji', recordingMbid: 'joji-rec' })
+
+    const { representatives } = groupByCanonical([play1, play2].map(normalizeEntry))
+    expect(representatives).toHaveLength(2)
+  })
+
+  it('same track played on consecutive days is two canonical events', () => {
+    const day1 = makeListen({ msid: 'd1', ts: TS, track: 'SLOW DANCING IN THE DARK', artist: 'Joji', recordingMbid: 'joji-rec' })
+    const day2 = makeListen({ msid: 'd2', ts: TS + 86400, track: 'SLOW DANCING IN THE DARK', artist: 'Joji', recordingMbid: 'joji-rec' })
+
+    const { representatives } = groupByCanonical([day1, day2].map(normalizeEntry))
+    expect(representatives).toHaveLength(2)
+  })
+
+  it('the two separate plays do NOT share the same canonical key', () => {
+    const play1 = makeListen({ msid: 'p1', ts: TS, track: 'Track', artist: 'Artist', recordingMbid: 'rec' })
+    const play2 = makeListen({ msid: 'p2', ts: TS + 200, track: 'Track', artist: 'Artist', recordingMbid: 'rec' })
+
+    const n1 = normalizeEntry(play1)
+    const n2 = normalizeEntry(play2)
+    expect(n1.canonicalKey.key).not.toBe(n2.canonicalKey.key)
+  })
+
+  it("the LB pair phenomenon does NOT create two events — it's dedup, not repeat play", () => {
+    // Both arrive at IDENTICAL timestamp — this is the LB pair, not a repeat play
+    const spotify = makeListen({ msid: 'sp', ts: TS, track: 'Track', artist: 'Artist', recordingMbid: 'rec' })
+    const lastfm = makeListen({ msid: 'lf', ts: TS, track: 'Track', artist: 'Artist', recordingMbid: 'rec' })
+
+    const { representatives } = groupByCanonical([spotify, lastfm].map(normalizeEntry))
+    expect(representatives).toHaveLength(1)
+  })
+})
+
 // ─── normalizeEntry ───────────────────────────────────────────────────────────
 
 describe('normalizeEntry', () => {

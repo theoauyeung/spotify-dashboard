@@ -78,17 +78,11 @@ export async function ingestBatch(
   const { representatives, groups } = groupByCanonical(normalized)
 
   // ── Step 4: Upsert canonical events ───────────────────────────────────────
-  // For MB-matched events, conflict key = (listened_at, recording_mbid)
-  // For unmatched events, conflict key = (listened_at, lower(track_name))
-  //
-  // When a canonical event already exists, we update metadata fields only if
-  // the new entry has a higher score (more complete data).
-
   const mbReps = representatives.filter(r => r.canonicalKey.type === 'mb')
   const normReps = representatives.filter(r => r.canonicalKey.type === 'normalized')
 
   const toListenRow = (r: typeof representatives[0]) => ({
-    listenbrainz_id: r.msid,  // representative MSID (best-scored entry)
+    listenbrainz_id: r.msid,
     listened_at: r.listenedAt.toISOString(),
     track_name: r.trackName,
     artist_name: r.artistName,
@@ -103,10 +97,45 @@ export async function ingestBatch(
     raw_data: r.rawPayload as unknown as Json,
   })
 
-  // Upsert all canonical events using canonical_key as the conflict target.
-  // canonical_key = 'mb:{unix_ts}:{recording_mbid}' or 'norm:{unix_ts}:{lower_track_name}'
-  // The UNIQUE CONSTRAINT on canonical_key (migration 011) makes this safe and idempotent.
-  const allReps = [...mbReps, ...normReps]
+  // ── Step 4a: Upgrade unmatched → matched (MBID resolution) ───────────────
+  // If an MB-matched representative corresponds to a listen that was previously
+  // stored as unmatched (norm: key), we UPDATE the existing row in place rather
+  // than inserting a duplicate with a new mb: key. This preserves event identity
+  // through metadata improvements.
+  const upgradedIds = new Set<string>()
+  if (mbReps.length > 0) {
+    const ts = mbReps.map(r => r.listenedAt.toISOString())
+    const { data: existingNorm } = await db
+      .from('listens')
+      .select('id, listened_at, track_name, canonical_key')
+      .in('listened_at', ts)
+      .like('canonical_key', 'norm:%')
+
+    if (existingNorm && existingNorm.length > 0) {
+      for (const mbRep of mbReps) {
+        const match = existingNorm.find(row =>
+          row.listened_at === mbRep.listenedAt.toISOString() &&
+          row.track_name.toLowerCase().trim() === mbRep.trackName.toLowerCase().trim()
+        )
+        if (match) {
+          await db.from('listens').update({
+            recording_mbid: mbRep.recordingMbid,
+            release_mbid: mbRep.releaseMbid ?? null,
+            release_group_mbid: mbRep.releaseGroupMbid ?? null,
+            artist_mbid: mbRep.artistMbid ?? null,
+            canonical_key: mbRep.canonicalKey.key,
+            listenbrainz_id: mbRep.msid,
+            raw_data: mbRep.rawPayload as unknown as Json,
+          }).eq('id', match.id)
+          upgradedIds.add(mbRep.canonicalKey.key)
+          result.canonicalEventsUpdated++
+        }
+      }
+    }
+  }
+
+  // ── Step 4b: Upsert remaining canonical events ────────────────────────────
+  const allReps = [...mbReps.filter(r => !upgradedIds.has(r.canonicalKey.key)), ...normReps]
   if (allReps.length > 0) {
     const { error } = await db
       .from('listens')

@@ -202,6 +202,13 @@ async function processArtist(db: DB, entityId: string, artistName?: string): Pro
     }
   }
 
+  const { data: existingArtist } = await db
+    .from('artists')
+    .select('photo_source')
+    .eq('artist_mbid', entityId)
+    .single()
+  const manualPhotoLocked = existingArtist?.photo_source === 'manual'
+
   await db.from('artists').upsert({
     artist_mbid: artist.id,
     artist_name: artist.name,
@@ -209,14 +216,12 @@ async function processArtist(db: DB, entityId: string, artistName?: string): Pro
     begin_year: artist['life-span']?.begin ? parseInt(artist['life-span'].begin.substring(0, 4)) : null,
     artist_type: artist.type ?? null,
     genres: topTags,
-    photo_url: photoUrl,
-    photo_source: photoSource,
-    photo_attribution: photoAttribution,
+    ...(manualPhotoLocked ? {} : { photo_url: photoUrl, photo_source: photoSource, photo_attribution: photoAttribution }),
     enriched_at: new Date().toISOString(),
   }, { onConflict: 'artist_mbid' })
 
   // Persist to artwork_sources for provider-independent architecture
-  if (photoUrl && photoSource) {
+  if (photoUrl && photoSource && !manualPhotoLocked) {
     await db.from('artwork_sources').upsert({
       entity_type: 'artist',
       entity_id: entityId,
@@ -237,9 +242,10 @@ async function processAlbum(db: DB, entityId: string): Promise<void> {
   // Minimal album record — may be enriched further later
   const { data: existing } = await db
     .from('albums')
-    .select('release_group_mbid')
+    .select('release_group_mbid, artwork_source')
     .eq('release_group_mbid', entityId)
     .single()
+  const manualArtLocked = existing?.artwork_source === 'manual'
 
   if (!existing) {
     // Insert minimal record; recording enrichment fills in album_name etc.
@@ -252,13 +258,13 @@ async function processAlbum(db: DB, entityId: string): Promise<void> {
       artwork_source: artworkUrl ? 'cover_art_archive' : null,
       enriched_at: new Date().toISOString(),
     }, { onConflict: 'release_group_mbid' })
-  } else if (artworkUrl) {
+  } else if (artworkUrl && !manualArtLocked) {
     await db.from('albums')
       .update({ artwork_url: artworkUrl, artwork_source: 'cover_art_archive', enriched_at: new Date().toISOString() })
       .eq('release_group_mbid', entityId)
   }
 
-  if (artworkUrl) {
+  if (artworkUrl && !manualArtLocked) {
     await db.from('artwork_sources').upsert({
       entity_type: 'album',
       entity_id: entityId,

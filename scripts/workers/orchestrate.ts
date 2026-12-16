@@ -87,16 +87,25 @@ async function main() {
   console.log(`\nTotal duration: ${(totalMs / 1000).toFixed(1)}s`)
   console.log(`Completed: ${new Date().toISOString()}`)
 
-  const anyFailure = results.some(r => !r.success)
-  const criticalFailure = !ingestResult.success && !reconcileResult.success
+  // Critical = either ingest OR reconcile failed (data collection is affected)
+  // Non-critical = only enrichment failed (metadata can be retried next run)
+  const ingestFailed = !ingestResult.success
+  const reconcileFailed = !reconcileResult.success
+  const enrichFailed = !enrichResult.success
+  const criticalFailure = ingestFailed || reconcileFailed
 
   if (criticalFailure) {
-    console.error('\n✗ Both ingestion and reconciliation failed — data may be incomplete')
+    const failed = [ingestFailed && 'Ingestion', reconcileFailed && 'Reconciliation'].filter(Boolean).join(' and ')
+    console.error(`\n✗ CRITICAL: ${failed} failed — listening data may be incomplete`)
+    console.error('  Enrichment was still attempted. Check logs above.')
     process.exit(1)
   }
-  if (anyFailure) {
-    console.warn('\n⚠ Some stages failed — check logs above for details')
-    process.exit(1)
+
+  if (enrichFailed) {
+    console.warn('\n⚠ Enrichment failed — listening data is complete, metadata jobs will retry next run')
+    // Exit 0: ingest and reconcile succeeded; enrichment failures are self-healing via the jobs queue
+    console.log('\n✓ Data collection stages completed successfully (enrichment needs retry)')
+    return
   }
 
   console.log('\n✓ All stages completed successfully')

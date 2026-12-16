@@ -1,14 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerClient } from '@/lib/supabase/server'
 
-// Simple token check — set ADMIN_SECRET in env
-function isAuthorized(req: NextRequest) {
+function isAuthorized(req: NextRequest): boolean {
+  const secret = process.env.ADMIN_SECRET
+  if (!secret) return false  // misconfigured — deny all
   const token = req.headers.get('x-admin-secret') ?? req.nextUrl.searchParams.get('secret')
-  return token === process.env.ADMIN_SECRET
+  return !!token && token === secret
+}
+
+function isConfigured(): boolean {
+  return !!process.env.ADMIN_SECRET
 }
 
 // GET /api/admin/artwork — returns all artists and albums with artwork metadata
 export async function GET(req: NextRequest) {
+  if (!isConfigured()) return NextResponse.json({ error: 'ADMIN_SECRET not configured' }, { status: 503 })
   if (!isAuthorized(req)) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const db = createServerClient()
@@ -23,6 +29,7 @@ export async function GET(req: NextRequest) {
 
 // POST /api/admin/artwork — manual override for a single entity
 export async function POST(req: NextRequest) {
+  if (!isConfigured()) return NextResponse.json({ error: 'ADMIN_SECRET not configured' }, { status: 503 })
   if (!isAuthorized(req)) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const { entityType, entityId, imageUrl, attribution } = await req.json()
@@ -64,6 +71,7 @@ export async function POST(req: NextRequest) {
 
 // DELETE /api/admin/artwork — clear a manual override, re-enqueue enrichment
 export async function DELETE(req: NextRequest) {
+  if (!isConfigured()) return NextResponse.json({ error: 'ADMIN_SECRET not configured' }, { status: 503 })
   if (!isAuthorized(req)) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const { entityType, entityId } = await req.json()
