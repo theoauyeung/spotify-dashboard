@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+analytics/.venv/
+analytics/__pycache__/
+analytics/**/__pycache__/
+analytics/**/*.pyc
+
+# Next.js
+.next/
+out/
+
+# Environment files
+.env
+.env.local
+.env.*.local
+analytics/.env
+
+# Vercel
+.vercel/
+
+# Testing
+coverage/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Misc
+*.log
