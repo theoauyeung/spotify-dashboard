@@ -1,3 +1,4 @@
+import { toZonedTime } from 'date-fns-tz'
 import { createServerClient } from '@/lib/supabase/server'
 import { getTimezone, getAnalyticsConfigNumber } from '@/lib/config/settings'
 import type { StatsResponse, StatsOptions, TopArtist, TopTrack, TopAlbum, TemporalStats, DiscoveryStats, DiversityStats, PersonalRecords, PeriodComparison } from './types'
@@ -235,10 +236,10 @@ function computeTemporal(listens: any[], period: Period, timezone: string): Temp
 
   for (const l of listens) {
     const d = new Date(l.listened_at)
-    const hour = parseInt(d.toLocaleString('en-US', { hour: 'numeric', hour12: false, timeZone: timezone })) % 24
-    // 0=Sunday from JS; convert to Mon=0
-    const jsDay = parseInt(d.toLocaleString('en-US', { weekday: 'numeric', timeZone: timezone }) ?? '0')
-    const dow = (jsDay + 6) % 7
+    const zoned = toZonedTime(d, timezone)
+    const hour = zoned.getHours()
+    // getDay() returns 0=Sun; convert to Mon=0
+    const dow = (zoned.getDay() + 6) % 7
     const date = d.toLocaleDateString('en-CA', { timeZone: timezone })
 
     byHour[hour]++
