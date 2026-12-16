@@ -1,5 +1,5 @@
 import type { LBListen } from './types'
-import type { ListenInsert } from '@/lib/supabase/types'
+import type { ListenInsert, Json } from '@/lib/supabase/types'
 
 // Extract Spotify track ID from URI like "spotify:track:4GI4vE2Y7gYVKBPMQzrVEf"
 function extractSpotifyId(uri?: string): string | null {
@@ -29,6 +29,6 @@ export function normalizeLBListen(listen: LBListen): ListenInsert {
     artist_mbid: artistMbid ?? null,
     spotify_track_id: extractSpotifyId(info.spotify_id as string | undefined),
     source: 'listenbrainz',
-    raw_data: listen as unknown as Record<string, unknown>,
+    raw_data: listen as unknown as Json,
   }
 }

@@ -1,7 +1,7 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
-import { useParams, useRouter, useSearchParams } from 'next/navigation'
+import { useState, useEffect, useCallback, type CSSProperties } from 'react'
+import { useParams, useRouter } from 'next/navigation'
 
 type PeriodType = 'yearly' | 'monthly' | 'weekly'
 
@@ -370,32 +370,32 @@ function StatCard({ label, value }: { label: string; value: string }) {
   )
 }
 
-const navBtnStyle: React.CSSProperties = {
+const navBtnStyle: CSSProperties = {
   background: 'none', border: '1px solid #D8D5CC', borderRadius: 3,
   padding: '0.25rem 0.75rem', cursor: 'pointer', fontSize: '0.85rem', color: '#292923',
 }
-const btnStyle: React.CSSProperties = {
+const btnStyle: CSSProperties = {
   background: '#292923', color: '#F7F5EF', border: 'none',
   borderRadius: 3, padding: '0.4rem 1rem', cursor: 'pointer', fontSize: '0.85rem',
 }
-const sectionHeadingStyle: React.CSSProperties = {
+const sectionHeadingStyle: CSSProperties = {
   fontFamily: 'serif', fontSize: '1.2rem', marginBottom: '0.75rem', marginTop: 0,
 }
-const tableStyle: React.CSSProperties = {
+const tableStyle: CSSProperties = {
   width: '100%', borderCollapse: 'collapse', fontSize: '0.875rem',
 }
-const thStyle: React.CSSProperties = {
+const thStyle: CSSProperties = {
   textAlign: 'left', fontWeight: 600, padding: '0.4rem 0.5rem',
   borderBottom: '1px solid #D8D5CC', color: '#686860', fontSize: '0.75rem', textTransform: 'uppercase',
 }
-const tdStyle: React.CSSProperties = {
+const tdStyle: CSSProperties = {
   padding: '0.4rem 0.5rem', borderBottom: '1px solid #D8D5CC',
 }
-const comingSoonStyle: React.CSSProperties = {
+const comingSoonStyle: CSSProperties = {
   background: '#F7F5EF', border: '1px solid #D8D5CC', borderRadius: 4,
   padding: '1.5rem', marginBottom: '1.5rem',
 }
-const comingSoonBadgeStyle: React.CSSProperties = {
+const comingSoonBadgeStyle: CSSProperties = {
   background: '#F7F5EF', border: '1px solid #D8D5CC', borderRadius: 3,
   padding: '0.4rem 0.75rem', fontSize: '0.85rem', color: '#686860',
 }
