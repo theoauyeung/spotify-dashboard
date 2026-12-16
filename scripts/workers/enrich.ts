@@ -6,7 +6,7 @@
  *   1. Claims a batch of jobs (SELECT FOR UPDATE SKIP LOCKED equivalent via status update)
  *   2. Fetches metadata from MusicBrainz at 1 req/sec
  *   3. Stores results in tracks/artists/albums tables
- *   4. Fetches artwork from Cover Art Archive and TheAudioDB
+ *   4. Fetches artwork from Cover Art Archive, Deezer, and iTunes
  *   5. Marks jobs completed; failed jobs retry with backoff (max 5 attempts)
  *   6. Unclaimed jobs remain available if worker times out
  *
@@ -15,12 +15,13 @@
 
 import { createHash } from 'crypto'
 import { createWorkerClient } from '../../lib/listenbrainz/ingest'
+import { getDeezerArtistPhoto } from '../../lib/enrichment/deezer'
+import { getItunesAlbumArt } from '../../lib/enrichment/itunes'
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!
 const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!
-const THEAUDIODB_API_KEY = process.env.THEAUDIODB_API_KEY ?? '2'  // public test key
 
 const args = Object.fromEntries(process.argv.slice(2).map(a => a.replace('--', '').split('=')))
 const BATCH_SIZE = parseInt(args['batch-size'] ?? '30')
@@ -28,7 +29,6 @@ const MAX_JOBS = parseInt(args['max-jobs'] ?? '500')
 
 const MB_BASE = 'https://musicbrainz.org/ws/2'
 const CAA_BASE = 'https://coverartarchive.org'
-const TADB_BASE = 'https://www.theaudiodb.com/api/v1/json'
 const UA = 'TayMusicDB/0.1 (theoauyeung@gmail.com)'
 const MB_DELAY_MS = 1150
 const MAX_RETRIES = 3
@@ -118,20 +118,6 @@ async function fetchWikidataPhoto(wikidataId: string): Promise<{ url: string; at
   } catch { return null }
 }
 
-// ─── TheAudioDB artist photo ──────────────────────────────────────────────────
-
-async function fetchTheAudioDB(artistName: string): Promise<{ url: string; tadbId: string } | null> {
-  try {
-    const url = `${TADB_BASE}/${THEAUDIODB_API_KEY}/search.php?s=${encodeURIComponent(artistName)}`
-    const data = await fetchJson<{ artists?: Array<{ idArtist: string; strArtistThumb?: string; strArtistBanner?: string }> }>(url)
-    const artist = data?.artists?.[0]
-    if (!artist) return null
-    const photoUrl = artist.strArtistThumb ?? artist.strArtistBanner
-    if (!photoUrl || photoUrl.startsWith('/images/media/artist/default')) return null
-    return { url: photoUrl, tadbId: artist.idArtist }
-  } catch { return null }
-}
-
 // ─── Job processor ────────────────────────────────────────────────────────────
 
 type DB = ReturnType<typeof createWorkerClient>
@@ -181,33 +167,73 @@ async function processArtist(db: DB, entityId: string, artistName?: string): Pro
   const wikidataId = wikidataRel?.url?.resource.split('/').pop() ?? null
   const topTags = (artist.tags ?? []).sort((a, b) => b.count - a.count).slice(0, 5).map(t => t.name)
 
-  // Try TheAudioDB first (official promo photos, permissive for personal use)
-  const nameForLookup = artistName ?? artist.name
-  let photoUrl: string | null = null
-  let photoSource: string | null = null
-  let photoAttribution: string | null = null
-
-  const tadb = await fetchTheAudioDB(nameForLookup)
-  if (tadb) {
-    photoUrl = tadb.url
-    photoSource = 'theaudiodb'
-    photoAttribution = `TheAudioDB / ${tadb.tadbId}`
-  } else if (wikidataId) {
-    // Fallback: Wikidata (open data, freely cacheable)
-    const wikiPhoto = await fetchWikidataPhoto(wikidataId)
-    if (wikiPhoto) {
-      photoUrl = wikiPhoto.url
-      photoSource = 'wikidata'
-      photoAttribution = wikiPhoto.attribution
-    }
-  }
-
+  // Guard: skip photo fields if manually locked
   const { data: existingArtist } = await db
     .from('artists')
     .select('photo_source')
     .eq('artist_mbid', entityId)
     .single()
   const manualPhotoLocked = existingArtist?.photo_source === 'manual'
+
+  let photoUrl: string | null = null
+  let photoSource: string | null = null
+  let photoAttribution: string | null = null
+  let photoConfidence: 'verified' | 'name-match' | 'placeholder' | null = null
+
+  if (!manualPhotoLocked) {
+    const nameForLookup = artistName ?? artist.name
+
+    // 1. Deezer (MB URL relation = verified; name search = name-match)
+    const deezer = await getDeezerArtistPhoto(nameForLookup, artist.relations ?? [])
+    if (deezer) {
+      photoUrl = deezer.photoUrl
+      photoSource = 'deezer'
+      photoAttribution = `${deezer.attribution} — ${deezer.deezerArtistUrl}`
+      photoConfidence = deezer.confidence
+
+      // Record in artwork_sources
+      await db.from('artwork_sources').upsert({
+        entity_type: 'artist',
+        entity_id: entityId,
+        provider: 'deezer',
+        provider_entity_id: deezer.deezerId,
+        image_url: deezer.photoUrl,
+        image_type: 'profile',
+        attribution: photoAttribution,
+        license: 'Non-commercial use with attribution',
+        cache_policy: deezer.confidence === 'verified' ? 'permanent' : 'refresh_30d',
+        verified_at: new Date().toISOString(),
+      }, { onConflict: 'entity_type,entity_id,provider' })
+    }
+
+    // 2. Wikidata fallback
+    if (!photoUrl && wikidataId) {
+      const wikiPhoto = await fetchWikidataPhoto(wikidataId)
+      if (wikiPhoto) {
+        photoUrl = wikiPhoto.url
+        photoSource = 'wikidata'
+        photoAttribution = wikiPhoto.attribution
+        photoConfidence = 'verified'
+
+        await db.from('artwork_sources').upsert({
+          entity_type: 'artist',
+          entity_id: entityId,
+          provider: 'wikidata',
+          image_url: wikiPhoto.url,
+          image_type: 'profile',
+          attribution: wikiPhoto.attribution,
+          license: 'Various (see Wikimedia)',
+          cache_policy: 'permanent',
+          verified_at: new Date().toISOString(),
+        }, { onConflict: 'entity_type,entity_id,provider' })
+      }
+    }
+
+    // 3. No photo found — mark as placeholder for future retry
+    if (!photoUrl) {
+      photoConfidence = 'placeholder'
+    }
+  }
 
   await db.from('artists').upsert({
     artist_mbid: artist.id,
@@ -216,55 +242,78 @@ async function processArtist(db: DB, entityId: string, artistName?: string): Pro
     begin_year: artist['life-span']?.begin ? parseInt(artist['life-span'].begin.substring(0, 4)) : null,
     artist_type: artist.type ?? null,
     genres: topTags,
-    ...(manualPhotoLocked ? {} : { photo_url: photoUrl, photo_source: photoSource, photo_attribution: photoAttribution }),
+    ...(manualPhotoLocked ? {} : {
+      photo_url: photoUrl,
+      photo_source: photoSource,
+      photo_attribution: photoAttribution,
+      photo_confidence: photoConfidence,
+    }),
     enriched_at: new Date().toISOString(),
   }, { onConflict: 'artist_mbid' })
-
-  // Persist to artwork_sources for provider-independent architecture
-  if (photoUrl && photoSource && !manualPhotoLocked) {
-    await db.from('artwork_sources').upsert({
-      entity_type: 'artist',
-      entity_id: entityId,
-      provider: photoSource === 'wikidata' ? 'wikidata' : 'theaudiodb',
-      image_url: photoUrl,
-      image_type: 'profile',
-      attribution: photoAttribution,
-      license: photoSource === 'wikidata' ? 'Various (see Wikimedia)' : 'Non-commercial use',
-      cache_policy: 'permanent',
-      verified_at: new Date().toISOString(),
-    }, { onConflict: 'entity_type,entity_id,provider' })
-  }
 }
 
 async function processAlbum(db: DB, entityId: string): Promise<void> {
-  const artworkUrl = await fetchCAA(entityId)
-
-  // Minimal album record — may be enriched further later
   const { data: existing } = await db
     .from('albums')
-    .select('release_group_mbid, artwork_source')
+    .select('release_group_mbid, artwork_source, album_name, artist_mbid, release_date')
     .eq('release_group_mbid', entityId)
     .single()
   const manualArtLocked = existing?.artwork_source === 'manual'
 
+  // 1. Cover Art Archive (primary — open data, permanent)
+  let artworkUrl: string | null = await fetchCAA(entityId)
+  let artworkSource: string | null = artworkUrl ? 'cover_art_archive' : null
+
+  if (!artworkUrl && !manualArtLocked) {
+    // 2. iTunes fallback — requires album_name + artist info from existing record
+    if (existing?.album_name && existing.album_name !== 'Unknown Album') {
+      let artistName: string | undefined
+      if (existing.artist_mbid) {
+        const { data: artistRow } = await db
+          .from('artists')
+          .select('artist_name')
+          .eq('artist_mbid', existing.artist_mbid)
+          .single()
+        artistName = artistRow?.artist_name
+      }
+      if (artistName) {
+        const itunes = await getItunesAlbumArt(artistName, existing.album_name)
+        if (itunes) {
+          artworkUrl = itunes.artworkUrl
+          artworkSource = 'itunes'
+          await db.from('artwork_sources').upsert({
+            entity_type: 'album',
+            entity_id: entityId,
+            provider: 'itunes',
+            image_url: itunes.artworkUrl,
+            image_type: 'front',
+            attribution: itunes.attribution,
+            license: 'Apple iTunes — personal use with attribution',
+            cache_policy: 'refresh_30d',
+            verified_at: new Date().toISOString(),
+          }, { onConflict: 'entity_type,entity_id,provider' })
+        }
+      }
+    }
+  }
+
   if (!existing) {
-    // Insert minimal record; recording enrichment fills in album_name etc.
     await db.from('albums').upsert({
       release_group_mbid: entityId,
       release_mbid: null,
       album_name: 'Unknown Album',
       artist_mbid: null,
       artwork_url: artworkUrl,
-      artwork_source: artworkUrl ? 'cover_art_archive' : null,
+      artwork_source: artworkSource,
       enriched_at: new Date().toISOString(),
     }, { onConflict: 'release_group_mbid' })
   } else if (artworkUrl && !manualArtLocked) {
     await db.from('albums')
-      .update({ artwork_url: artworkUrl, artwork_source: 'cover_art_archive', enriched_at: new Date().toISOString() })
+      .update({ artwork_url: artworkUrl, artwork_source: artworkSource, enriched_at: new Date().toISOString() })
       .eq('release_group_mbid', entityId)
   }
 
-  if (artworkUrl && !manualArtLocked) {
+  if (artworkUrl && !manualArtLocked && artworkSource === 'cover_art_archive') {
     await db.from('artwork_sources').upsert({
       entity_type: 'album',
       entity_id: entityId,
