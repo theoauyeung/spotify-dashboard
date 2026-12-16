@@ -37,7 +37,16 @@ export async function runIncrementalSync(): Promise<SyncResult> {
 
       if (listens.length === 0) break
 
-      const rows = listens.map(normalizeLBListen)
+      const rawRows = listens.map(normalizeLBListen)
+
+      // Deduplicate within batch — partial indexes can't be PostgREST conflict targets
+      const seen = new Set<string>()
+      const rows = rawRows.filter(r => {
+        if (!r.listenbrainz_id) return true
+        if (seen.has(r.listenbrainz_id)) return false
+        seen.add(r.listenbrainz_id)
+        return true
+      })
 
       const { error } = await db
         .from('listens')

@@ -37,7 +37,16 @@ export async function runBulkExport(): Promise<ExportResult> {
       const lines = content.trim().split('\n').filter(Boolean)
 
       const listens: LBListen[] = lines.map(line => JSON.parse(line) as LBListen)
-      const rows = listens.map(normalizeLBListen)
+      const rawRows = listens.map(normalizeLBListen)
+
+      // Deduplicate within file — partial indexes can't be PostgREST conflict targets
+      const seen = new Set<string>()
+      const rows = rawRows.filter(r => {
+        if (!r.listenbrainz_id) return true
+        if (seen.has(r.listenbrainz_id)) return false
+        seen.add(r.listenbrainz_id)
+        return true
+      })
 
       // Upsert in batches of 500
       for (let i = 0; i < rows.length; i += 500) {
