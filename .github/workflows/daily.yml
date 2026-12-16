@@ -2,11 +2,8 @@ name: Daily Data Pipeline
 
 on:
   schedule:
-    # 09:00 UTC daily — 1 hour after the Vercel cron at 08:00 UTC
-    # This gives the LB scrobble pipeline time to process overnight listens
-    - cron: '0 9 * * *'
+    - cron: '0 9 * * *'   # 09:00 UTC daily
 
-  # Allow manual trigger with optional mode override
   workflow_dispatch:
     inputs:
       stage:
@@ -19,6 +16,12 @@ on:
           - ingest
           - reconcile
           - enrich
+
+# Only one pipeline run at a time. A new scheduled run cancels any in-progress
+# run of the same workflow. Manual dispatches queue behind in-progress runs.
+concurrency:
+  group: pipeline
+  cancel-in-progress: false
 
 jobs:
   pipeline:
