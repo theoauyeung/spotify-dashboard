@@ -14,7 +14,7 @@
  */
 
 import { createHash } from 'crypto'
-import { createWorkerClient } from '../../lib/listenbrainz/ingest.js'
+import { createWorkerClient } from '../../lib/listenbrainz/ingest'
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 

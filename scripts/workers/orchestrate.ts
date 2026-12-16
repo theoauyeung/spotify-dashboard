@@ -19,6 +19,9 @@ import path from 'path'
 import { fileURLToPath } from 'url'
 
 const __dir = path.dirname(fileURLToPath(import.meta.url))
+const __root = path.resolve(__dir, '../..')
+const tsxBin = path.join(__root, 'node_modules', '.bin', 'tsx')
+const tsconfigWorkers = path.join(__root, 'tsconfig.workers.json')
 
 interface StageResult {
   stage: string
@@ -35,8 +38,8 @@ function runStage(name: string, script: string, extraArgs: string[] = []): Stage
 
   try {
     execFileSync(
-      process.execPath,
-      ['--import', 'tsx/esm', path.join(__dir, script), ...extraArgs],
+      tsxBin,
+      ['--tsconfig', tsconfigWorkers, path.join(__dir, script), ...extraArgs],
       { stdio: 'inherit', env: { ...process.env } }
     )
     return { stage: name, success: true, durationMs: Date.now() - start }

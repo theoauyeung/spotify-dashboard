@@ -18,8 +18,8 @@
  *   LISTENBRAINZ_TOKEN
  */
 
-import { createWorkerClient, ingestBatch } from '../../lib/listenbrainz/ingest.js'
-import type { LBListen } from '../../lib/listenbrainz/types.js'
+import { createWorkerClient, ingestBatch } from '../../lib/listenbrainz/ingest'
+import type { LBListen } from '../../lib/listenbrainz/types'
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 

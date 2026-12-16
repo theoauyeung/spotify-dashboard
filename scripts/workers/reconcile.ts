@@ -20,9 +20,9 @@
  * Required environment variables: same as ingest.ts
  */
 
-import { createWorkerClient, ingestBatch } from '../../lib/listenbrainz/ingest.js'
-import { getCanonicalKey } from '../../lib/listenbrainz/canonicalize.js'
-import type { LBListen } from '../../lib/listenbrainz/types.js'
+import { createWorkerClient, ingestBatch } from '../../lib/listenbrainz/ingest'
+import { getCanonicalKey } from '../../lib/listenbrainz/canonicalize'
+import type { LBListen } from '../../lib/listenbrainz/types'
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
