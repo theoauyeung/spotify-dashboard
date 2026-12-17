@@ -8,7 +8,7 @@ import { displayAlbumName } from '@/lib/display'
 import { createServerClient } from '@/lib/supabase/server'
 import { getTimezone, getAnalyticsConfigNumber } from '@/lib/config/settings'
 import type { StatsResponse, StatsOptions, ListeningCalendar, TopArtist, TopTrack, TopAlbum, TemporalStats, DiscoveryStats, DiversityStats, PersonalRecords, PeriodComparison } from './types'
-import type { Period } from './periods'
+import { TRACKING_START, type Period } from './periods'
 
 const LISTEN_COLUMNS = 'id, listened_at, track_name, artist_name, album_name, recording_mbid, artist_mbid, release_group_mbid, source, duration_ms'
 
@@ -115,7 +115,8 @@ async function computeCalendar(db: DB, period: Period, listens: Listen[], credit
   const firstDay = localDate(period.start, timezone)
   const lastDay = localDate(new Date(period.end.getTime() - 1), timezone)
   const today = localDate(new Date(), timezone)
-  const trackingStart = period.trackingStartDate ? period.trackingStartDate.toISOString().slice(0, 10) : null
+  // Calendar date the archive began; periods only carry it when it falls inside them
+  const trackingStart = (period.trackingStartDate ?? TRACKING_START).toISOString().slice(0, 10)
   const { unit, specs } = bucketSpecs(period.type, firstDay, lastDay)
   const buckets = buildCalendar(specs, listens, credits, msByListen, timezone, today, trackingStart)
 

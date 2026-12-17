@@ -27,6 +27,7 @@ const YEARLY_OPENS = new Date('2027-01-01T00:00:00')
 const TRACKING_ORIGIN_MONTH = { y: 2026, m: 11 }            // December 2026 = issue 001
 const TRACKING_ORIGIN_WEEK = Date.parse('2026-12-14T08:00:00Z') // Monday, Pacific midnight
 const DAY_MS = 86_400_000
+const TRACKING_STARTED = Date.parse('2026-12-14T00:00:00Z')
 const NUMBER_WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']
 
 // ─── Formatting ────────────────────────────────────────────────────────────────
@@ -319,8 +320,8 @@ export default function DashboardPage() {
   }
 
   const ready = !statsLoading && stats && !statsError
-  const tracked = stats?.period.trackingStartDate
-  const atEarliest = !!stats && !!tracked && Date.parse(stats.period.start) - Date.parse(tracked) < DAY_MS
+  // The archive began on 14 Dec 2026; nothing before the first tracked period
+  const atEarliest = !!stats && Date.parse(stats.period.start) - TRACKING_STARTED < DAY_MS
   const unit = period === 'weekly' ? 'WEEK' : period === 'yearly' ? 'YEAR' : 'MONTH'
 
   return (

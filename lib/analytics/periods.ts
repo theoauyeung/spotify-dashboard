@@ -12,7 +12,7 @@ export interface Period {
   trackingStartDate: Date | null
 }
 
-const TRACKING_START = new Date('2026-12-14T00:00:00Z')
+export const TRACKING_START = new Date('2026-12-14T00:00:00Z')
 const YEARLY_LAUNCH = new Date('2027-01-01T00:00:00Z')
 
 function toUTC(zonedDate: Date, timezone: string): Date {
