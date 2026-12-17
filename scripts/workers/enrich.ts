@@ -17,6 +17,7 @@ import { createHash } from 'crypto'
 import { createWorkerClient } from '../../lib/listenbrainz/ingest'
 import { getDeezerArtistPhoto } from '../../lib/enrichment/deezer'
 import { getItunesAlbumArt } from '../../lib/enrichment/itunes'
+import { normalizeImageUrl } from '../../lib/artwork/hosts'
 import { fetchReleaseGroup, fetchRecordingWithCredits, resolveSpotifyAlbumId, fetchRelease } from '../../lib/enrichment/musicbrainz'
 
 // ─── Config ───────────────────────────────────────────────────────────────────
@@ -79,7 +80,7 @@ async function fetchCAA(releaseGroupMbid: string): Promise<string | null> {
     if (!res.ok) return null
     const data = await res.json() as { images?: Array<{ front?: boolean; image: string; thumbnails?: { 500?: string; small?: string } }> }
     const front = data.images?.find(i => i.front) ?? data.images?.[0]
-    return front?.thumbnails?.['500'] ?? front?.thumbnails?.small ?? front?.image ?? null
+    return normalizeImageUrl(front?.thumbnails?.['500'] ?? front?.thumbnails?.small ?? front?.image)
   } catch { return null }
 }
 
@@ -274,7 +275,7 @@ async function processArtist(db: DB, entityId: string, artistName?: string): Pro
     artist_type: artist.type ?? null,
     genres: topTags,
     ...(manualPhotoLocked ? {} : {
-      photo_url: photoUrl,
+      photo_url: normalizeImageUrl(photoUrl),
       photo_source: photoSource,
       photo_attribution: photoAttribution,
       photo_confidence: photoConfidence,
@@ -372,7 +373,7 @@ async function processAlbum(db: DB, entityId: string): Promise<void> {
   }
 
   if (artworkUrl && !manualArtLocked) {
-    albumPayload.artwork_url = artworkUrl
+    albumPayload.artwork_url = normalizeImageUrl(artworkUrl)
     albumPayload.artwork_source = artworkSource
   }
 

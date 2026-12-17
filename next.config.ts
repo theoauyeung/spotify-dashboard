@@ -1,14 +1,10 @@
 import type { NextConfig } from 'next'
+import { IMAGE_REMOTE_PATTERNS } from './lib/artwork/hosts'
 
 const nextConfig: NextConfig = {
   typescript: { ignoreBuildErrors: true },
   images: {
-    remotePatterns: [
-      { protocol: 'https', hostname: 'coverartarchive.org' },
-      { protocol: 'https', hostname: '*.archive.org' },
-      { protocol: 'https', hostname: 'upload.wikimedia.org' },
-      { protocol: 'https', hostname: 'commons.wikimedia.org' },
-    ],
+    remotePatterns: IMAGE_REMOTE_PATTERNS,
   },
 }
 

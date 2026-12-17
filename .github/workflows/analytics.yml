@@ -21,7 +21,7 @@ jobs:
           cache-dependency-path: analytics/requirements.txt
 
       - name: Install dependencies
-        run: pip install -r analytics/requirements.txt
+        run: pip install -r requirements.txt
         working-directory: analytics
 
       - name: Run rotation classification
@@ -47,7 +47,7 @@ jobs:
           cache-dependency-path: analytics/requirements.txt
 
       - name: Install dependencies
-        run: pip install -r analytics/requirements.txt
+        run: pip install -r requirements.txt
         working-directory: analytics
 
       - name: Run era detection
@@ -71,7 +71,7 @@ jobs:
           cache-dependency-path: analytics/requirements.txt
 
       - name: Install dependencies
-        run: pip install -r analytics/requirements.txt
+        run: pip install -r requirements.txt
         working-directory: analytics
 
       - name: Run tests

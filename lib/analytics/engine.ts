@@ -1,4 +1,6 @@
 import { toZonedTime } from 'date-fns-tz'
+import { normalizeImageUrl } from '@/lib/artwork/hosts'
+import { estimateListeningTime } from './listening-time'
 import { createServerClient } from '@/lib/supabase/server'
 import { getTimezone, getAnalyticsConfigNumber } from '@/lib/config/settings'
 import type { StatsResponse, StatsOptions, TopArtist, TopTrack, TopAlbum, TemporalStats, DiscoveryStats, DiversityStats, PersonalRecords, PeriodComparison } from './types'
@@ -16,7 +18,7 @@ export async function getStats(period: Period, options: StatsOptions = {}): Prom
     .from('listens')
     .select(`
       id, listened_at, track_name, artist_name, album_name,
-      recording_mbid, artist_mbid, release_group_mbid, source
+      recording_mbid, artist_mbid, release_group_mbid, source, duration_ms
     `)
     .gte('listened_at', start)
     .lt('listened_at', end)
@@ -66,19 +68,18 @@ export async function getStats(period: Period, options: StatsOptions = {}): Prom
 async function computeOverview(db: any, listens: any[], period: Period, timezone: string) {
   const totalListens = listens.length
 
-  const { data: durationData } = await db
-    .from('listens')
-    .select('tracks(duration_ms)')
-    .gte('listened_at', period.start.toISOString())
-    .lt('listened_at', period.end.toISOString())
-    .not('recording_mbid', 'is', null)
+  // listens has no FK to tracks, so durations are looked up separately
+  // (a PostgREST embed fails with PGRST200 here).
+  const recMbids = [...new Set(listens.filter(l => !l.duration_ms && l.recording_mbid).map(l => l.recording_mbid))]
+  const { data: trackRows } = recMbids.length > 0
+    ? await db.from('tracks').select('recording_mbid, duration_ms').in('recording_mbid', recMbids)
+    : { data: [] }
+  const trackDurations: Record<string, number | null> = {}
+  for (const t of trackRows ?? []) trackDurations[t.recording_mbid] = t.duration_ms
 
-  const estimatedMs = durationData
-    ?.reduce((sum: number, row: { tracks?: { duration_ms?: number } | null }) =>
-      sum + (row.tracks?.duration_ms ?? 0), 0) ?? 0
-
-  const estimatedMinutes = estimatedMs > 0 ? Math.round(estimatedMs / 60000) : null
-  const estimatedHours = estimatedMs > 0 ? Math.round(estimatedMs / 3600000 * 10) / 10 : null
+  const { estimatedMs, coverage: durationCoverage } = estimateListeningTime(listens, trackDurations)
+  const estimatedMinutes = estimatedMs ? Math.round(estimatedMs / 60000) : null
+  const estimatedHours = estimatedMs ? Math.round(estimatedMs / 3600000 * 10) / 10 : null
 
   const uniqueTracks = new Set(listens.map(l => l.recording_mbid ?? `${l.track_name}::${l.artist_name}`)).size
   const uniqueAlbums = new Set(listens.map(l => l.release_group_mbid ?? l.album_name).filter(Boolean)).size
@@ -124,7 +125,7 @@ async function computeOverview(db: any, listens: any[], period: Period, timezone
     totalListens,
     estimatedMinutes,
     estimatedHours,
-    durationCoverage: 0,
+    durationCoverage: Math.round(durationCoverage * 100) / 100,
     uniqueTracks,
     uniqueArtists,
     uniqueAlbums,
@@ -164,7 +165,7 @@ async function computeTopArtists(db: any, listens: any[], topN: number, start: s
     : { data: [] }
 
   const photoMap: Record<string, string | null> = {}
-  for (const a of artistData ?? []) photoMap[a.artist_mbid] = a.photo_url
+  for (const a of artistData ?? []) photoMap[a.artist_mbid] = normalizeImageUrl(a.photo_url)
 
   return sorted.map((a, i) => ({
     artistMbid: a.mbid,
@@ -202,7 +203,7 @@ async function computeTopTracks(db: any, listens: any[], topN: number): Promise<
     : { data: [] }
 
   const artworkMap: Record<string, string | null> = {}
-  for (const a of albumData ?? []) artworkMap[a.release_group_mbid] = a.artwork_url
+  for (const a of albumData ?? []) artworkMap[a.release_group_mbid] = normalizeImageUrl(a.artwork_url)
 
   return sorted.map((t, i) => ({
     recordingMbid: t.mbid,
@@ -240,7 +241,7 @@ async function computeTopAlbums(db: any, listens: any[], topN: number): Promise<
     : { data: [] }
 
   const artworkMap: Record<string, string | null> = {}
-  for (const a of albumData ?? []) artworkMap[a.release_group_mbid] = a.artwork_url
+  for (const a of albumData ?? []) artworkMap[a.release_group_mbid] = normalizeImageUrl(a.artwork_url)
 
   return sorted.map((a, i) => ({
     releaseGroupMbid: a.mbid,

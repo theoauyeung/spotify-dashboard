@@ -10,7 +10,7 @@
  */
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
-import { normalizeEntry, groupByCanonical, extractEnrichmentTargets } from './canonicalize'
+import { normalizeEntry, groupByCanonical, extractEnrichmentTargets, isSameUnmatchedEvent } from './canonicalize'
 import { extractArtistCredits } from './normalize'
 import type { LBListen } from './types'
 import type { Json } from '@/lib/supabase/types'
@@ -136,10 +136,7 @@ export async function ingestBatch(
 
     if (existingNorm && existingNorm.length > 0) {
       for (const mbRep of mbReps) {
-        const match = existingNorm.find(row =>
-          row.listened_at === mbRep.listenedAt.toISOString() &&
-          row.track_name.toLowerCase().trim() === mbRep.trackName.toLowerCase().trim()
-        )
+        const match = existingNorm.find(row => isSameUnmatchedEvent(row, mbRep))
         if (match) {
           await db.from('listens').update({
             recording_mbid: mbRep.recordingMbid,

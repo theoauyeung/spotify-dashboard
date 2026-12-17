@@ -1,4 +1,5 @@
 import { createHash } from 'crypto'
+import { normalizeImageUrl } from '../artwork/hosts'
 
 const MB_BASE = 'https://musicbrainz.org/ws/2'
 const CAA_BASE = 'https://coverartarchive.org'
@@ -63,7 +64,7 @@ export async function fetchCoverArtUrl(releaseGroupMbid: string): Promise<string
       images?: Array<{ front?: boolean; image: string; thumbnails?: { 500?: string; small?: string } }>
     }
     const front = data.images?.find(img => img.front) ?? data.images?.[0]
-    return front?.thumbnails?.['500'] ?? front?.thumbnails?.small ?? front?.image ?? null
+    return normalizeImageUrl(front?.thumbnails?.['500'] ?? front?.thumbnails?.small ?? front?.image)
   } catch {
     return null
   }

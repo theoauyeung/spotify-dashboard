@@ -61,6 +61,21 @@ export function getCanonicalKey(
   }
 }
 
+/**
+ * True when a stored unmatched (norm:) listen row is the same event as a newly
+ * MB-matched representative. Timestamps are compared as instants: PostgREST
+ * returns "2026-12-15T22:53:27+00:00" while Date#toISOString() gives
+ * "2026-12-15T22:53:27.000Z", so a string compare never matches. That mismatch
+ * used to turn every norm→mb upgrade into a duplicate insert.
+ */
+export function isSameUnmatchedEvent(
+  row: { listened_at: string; track_name: string },
+  rep: { listenedAt: Date; trackName: string }
+): boolean {
+  return new Date(row.listened_at).getTime() === rep.listenedAt.getTime() &&
+    row.track_name.toLowerCase().trim() === rep.trackName.toLowerCase().trim()
+}
+
 export function extractSpotifyId(uri?: string): string | null {
   if (!uri) return null
   // Handle spotify:track:ID URI format

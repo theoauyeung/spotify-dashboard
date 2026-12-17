@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useParams, useRouter } from 'next/navigation'
-import Image from 'next/image'
+import { Artwork } from '@/app/components/Artwork'
 
 type PeriodType = 'yearly' | 'monthly' | 'weekly'
 
@@ -113,37 +113,6 @@ function BrandMark({ size = 28 }: { size?: number }) {
       <rect x="18" y="28" width="41" height="44" fill="none" stroke="#F7F5EF" strokeWidth="1.2" />
       <path d="M28 39 H49 M38.5 39 V62" fill="none" stroke="#F7F5EF" strokeWidth="3.8" strokeLinecap="butt" />
     </svg>
-  )
-}
-
-function ArtistPlaceholder({ name, size }: { name: string; size: number }) {
-  const initial = name.trim()[0]?.toUpperCase() ?? '?'
-  return (
-    <div style={{
-      width: size, height: size,
-      background: '#E8E5DF',
-      display: 'flex', alignItems: 'center', justifyContent: 'center',
-      fontSize: size * 0.4, fontWeight: 600, color: '#686860',
-      flexShrink: 0,
-    }}>
-      {initial}
-    </div>
-  )
-}
-
-function ArtworkPlaceholder({ size }: { size: number }) {
-  return (
-    <div style={{
-      width: size, height: size,
-      background: '#E8E5DF',
-      display: 'flex', alignItems: 'center', justifyContent: 'center',
-      flexShrink: 0,
-    }}>
-      <svg width={size * 0.35} height={size * 0.35} viewBox="0 0 24 24" fill="none">
-        <circle cx="12" cy="12" r="9" stroke="#B0ADA6" strokeWidth="1.5" />
-        <circle cx="12" cy="12" r="3" stroke="#B0ADA6" strokeWidth="1.5" />
-      </svg>
-    </div>
   )
 }
 
@@ -428,23 +397,16 @@ export default function DashboardPage() {
                     }}>
                       {featured.map(artist => (
                         <div key={artist.rank}>
-                          {artist.photoUrl ? (
-                            <div style={{ position: 'relative', aspectRatio: '3/4', overflow: 'hidden' }}>
-                              <Image
-                                src={artist.photoUrl}
-                                alt={artist.name}
-                                fill
-                                style={{ objectFit: 'cover', objectPosition: 'top center' }}
-                                sizes="(max-width: 768px) 33vw, 360px"
-                              />
-                            </div>
-                          ) : (
-                            <div style={{ aspectRatio: '3/4', background: '#E8E5DF', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                              <span style={{ fontSize: 48, fontWeight: 600, color: '#B0ADA6' }}>
-                                {artist.name.trim()[0]?.toUpperCase()}
-                              </span>
-                            </div>
-                          )}
+                          <div style={{ position: 'relative', aspectRatio: '3/4', overflow: 'hidden' }}>
+                            <Artwork
+                              src={artist.photoUrl}
+                              alt={artist.name}
+                              kind="artist"
+                              objectPosition="top center"
+                              sizes="(max-width: 768px) 33vw, 360px"
+                              priority={artist.rank === 1}
+                            />
+                          </div>
                           <div style={{ padding: '10px 0 16px' }}>
                             <div style={{ fontSize: 10, color: 'var(--muted)', marginBottom: 3 }}>
                               {String(artist.rank).padStart(2, '0')}
@@ -500,12 +462,7 @@ export default function DashboardPage() {
                     {String(track.rank).padStart(2, '0')}
                   </span>
                   <div style={{ flexShrink: 0 }}>
-                    {track.artworkUrl ? (
-                      <Image src={track.artworkUrl} alt={track.trackName} width={40} height={40}
-                        style={{ objectFit: 'cover', display: 'block' }} />
-                    ) : (
-                      <ArtworkPlaceholder size={40} />
-                    )}
+                    <Artwork src={track.artworkUrl} alt={track.trackName} kind="album" size={40} />
                   </div>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontSize: 13, fontWeight: 600, letterSpacing: '-0.01em', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -538,16 +495,10 @@ export default function DashboardPage() {
                 }}>
                   {topAlbums.map(album => (
                     <div key={album.rank}>
-                      {album.artworkUrl ? (
-                        <div style={{ position: 'relative', aspectRatio: '1/1' }}>
-                          <Image src={album.artworkUrl} alt={album.albumName} fill
-                            style={{ objectFit: 'cover' }} sizes="(max-width: 768px) 33vw, 360px" />
-                        </div>
-                      ) : (
-                        <div style={{ aspectRatio: '1/1', background: '#E8E5DF', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                          <ArtworkPlaceholder size={56} />
-                        </div>
-                      )}
+                      <div style={{ position: 'relative', aspectRatio: '1/1', overflow: 'hidden' }}>
+                        <Artwork src={album.artworkUrl} alt={album.albumName} kind="album"
+                          sizes="(max-width: 768px) 33vw, 360px" />
+                      </div>
                       <div style={{ padding: '10px 0 16px' }}>
                         <div style={{ fontSize: 13, fontWeight: 600, letterSpacing: '-0.01em' }}>{album.albumName}</div>
                         <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>{album.artistName}</div>

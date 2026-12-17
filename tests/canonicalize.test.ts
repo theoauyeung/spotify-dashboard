@@ -355,3 +355,19 @@ describe('normalizeEntry', () => {
     expect(normalizeEntry(noMbid).canonicalKey.type).toBe('normalized')
   })
 })
+
+describe('isSameUnmatchedEvent (norm→mb upgrade matching)', () => {
+  it('matches a Postgres-formatted timestamp against a JS Date', async () => {
+    const { isSameUnmatchedEvent } = await import('@/lib/listenbrainz/canonicalize')
+    // PostgREST returns "+00:00" offsets without milliseconds; toISOString() gives ".000Z"
+    const row = { listened_at: '2026-12-15T22:53:27+00:00', track_name: '"Heroes" - 2017 Remaster' }
+    const rep = { listenedAt: new Date('2026-12-15T22:53:27.000Z'), trackName: '"Heroes" - 2017 Remaster ' }
+    expect(isSameUnmatchedEvent(row, rep)).toBe(true)
+  })
+  it('does not match a different second or a different track', async () => {
+    const { isSameUnmatchedEvent } = await import('@/lib/listenbrainz/canonicalize')
+    const rep = { listenedAt: new Date('2026-12-15T22:53:27Z'), trackName: 'Heroes' }
+    expect(isSameUnmatchedEvent({ listened_at: '2026-12-15T22:53:28+00:00', track_name: 'Heroes' }, rep)).toBe(false)
+    expect(isSameUnmatchedEvent({ listened_at: '2026-12-15T22:53:27+00:00', track_name: 'Lazarus' }, rep)).toBe(false)
+  })
+})
