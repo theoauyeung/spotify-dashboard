@@ -76,6 +76,11 @@ export function isSameUnmatchedEvent(
     row.track_name.toLowerCase().trim() === rep.trackName.toLowerCase().trim()
 }
 
+/** Identity of a playback: the second it ended plus its (case-folded) title. */
+function eventKey(e: { listenedAt: Date; trackName: string }): string {
+  return `${Math.floor(e.listenedAt.getTime() / 1000)}|${e.trackName.toLowerCase().trim()}`
+}
+
 export function extractSpotifyId(uri?: string): string | null {
   if (!uri) return null
   // Handle spotify:track:ID URI format
@@ -142,22 +147,29 @@ export function groupByCanonical(entries: NormalizedEntry[]): {
   representatives: NormalizedEntry[]
   groups: Map<string, NormalizedEntry[]>
 } {
-  const groups = new Map<string, NormalizedEntry[]>()
+  // Group by EVENT (second + title), not by canonical key: one playback cannot
+  // end twice in the same second with the same title, yet LB may return it as
+  // several entries that differ in mapping state (one MB-matched, one not) or
+  // even in recording MBID (credit variants). Keying groups on the canonical
+  // key split those into duplicate listens.
+  const byEvent = new Map<string, NormalizedEntry[]>()
   for (const entry of entries) {
-    const k = entry.canonicalKey.key
-    if (!groups.has(k)) groups.set(k, [])
-    groups.get(k)!.push(entry)
+    const e = eventKey(entry)
+    if (!byEvent.has(e)) byEvent.set(e, [])
+    byEvent.get(e)!.push(entry)
   }
 
   const representatives: NormalizedEntry[] = []
-  for (const [, group] of groups) {
-    // Within a canonical group: pick the entry with the best metadata score.
+  const groups = new Map<string, NormalizedEntry[]>()
+  for (const [, group] of byEvent) {
+    // Pick the entry with the best metadata score (MB-matched scores highest).
     // Tie-break on MSID string for determinism.
     const best = group.reduce((a, b) =>
       b.metadataScore > a.metadataScore ? b :
       b.metadataScore === a.metadataScore && b.msid > a.msid ? b : a
     )
     representatives.push(best)
+    groups.set(best.canonicalKey.key, group)
   }
 
   return { representatives, groups }

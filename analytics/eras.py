@@ -16,7 +16,7 @@ import pandas as pd
 import ruptures as rpt
 from scipy.spatial.distance import jensenshannon
 
-from lib.db import get_client
+from lib.db import get_client, fetch_all
 from lib.config import get_int, get_float
 
 
@@ -119,12 +119,12 @@ def run() -> dict:
     min_weeks = max(1, min_segment_days // 7)
 
     # Fetch all listens
-    res = db.table("listens").select("listened_at,artist_mbid,artist_name").execute()
-    if not res.data or len(res.data) < min_segment_days:
+    rows = fetch_all(lambda: db.table("listens").select("id,listened_at,artist_mbid,artist_name").order("listened_at").order("id"))
+    if not rows or len(rows) < min_segment_days:
         print("Insufficient data for era detection.")
         return {"status": "insufficient_data", "eras": 0}
 
-    df = pd.DataFrame(res.data)
+    df = pd.DataFrame(rows)
     df["listened_at"] = pd.to_datetime(df["listened_at"], utc=True)
     df["date"] = df["listened_at"].dt.date
     df["artist_key"] = df["artist_mbid"].fillna(df["artist_name"])
@@ -192,8 +192,7 @@ def apply_detection_run(run_id: str) -> int:
     boundaries = [datetime.date.fromisoformat(d) for d in (run["boundaries_detected"] or [])]
 
     # Fetch all listens for stats
-    listens_res = db.table("listens").select("listened_at,artist_mbid,artist_name").execute()
-    df = pd.DataFrame(listens_res.data or [])
+    df = pd.DataFrame(fetch_all(lambda: db.table("listens").select("id,listened_at,artist_mbid,artist_name").order("listened_at").order("id")))
     df["listened_at"] = pd.to_datetime(df["listened_at"], utc=True)
     df["date"] = df["listened_at"].dt.date
     df["artist_key"] = df["artist_mbid"].fillna(df["artist_name"])

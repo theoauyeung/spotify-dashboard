@@ -121,42 +121,46 @@ export async function ingestBatch(
     }
   }
 
-  // ── Step 4a: Upgrade unmatched → matched (MBID resolution) ───────────────
-  // If an MB-matched representative corresponds to a listen that was previously
-  // stored as unmatched (norm: key), we UPDATE the existing row in place rather
-  // than inserting a duplicate with a new mb: key. This preserves event identity
-  // through metadata improvements.
+  // ── Step 4a: Reconcile with events already stored under another key ───────
+  // The same playback (same second, same title) may already be stored under a
+  // different canonical key: unmatched (norm:) before LB mapped it, or a
+  // different recording MBID. Never insert a second listen for it:
+  //   • stored unmatched, incoming matched → upgrade the stored row in place
+  //   • anything else → keep the stored row; link the incoming raw entries to it
   const upgradedIds = new Set<string>()
-  if (mbReps.length > 0) {
-    const ts = mbReps.map(r => r.listenedAt.toISOString())
-    const { data: existingNorm } = await db
+  const absorbed = new Map<string, string>() // incoming canonical key → stored listen id
+  if (representatives.length > 0) {
+    const ts = [...new Set(representatives.map(r => r.listenedAt.toISOString()))]
+    const { data: stored } = await db
       .from('listens')
       .select('id, listened_at, track_name, canonical_key')
       .in('listened_at', ts)
-      .like('canonical_key', 'norm:%')
 
-    if (existingNorm && existingNorm.length > 0) {
-      for (const mbRep of mbReps) {
-        const match = existingNorm.find(row => isSameUnmatchedEvent(row, mbRep))
-        if (match) {
-          await db.from('listens').update({
-            recording_mbid: mbRep.recordingMbid,
-            release_mbid: mbRep.releaseMbid ?? null,
-            release_group_mbid: mbRep.releaseGroupMbid ?? null,
-            artist_mbid: mbRep.artistMbid ?? null,
-            canonical_key: mbRep.canonicalKey.key,
-            listenbrainz_id: mbRep.msid,
-            raw_data: mbRep.rawPayload as unknown as Json,
-          }).eq('id', match.id)
-          upgradedIds.add(mbRep.canonicalKey.key)
-          result.canonicalEventsUpdated++
-        }
+    for (const rep of representatives) {
+      const match = (stored ?? []).find(row =>
+        row.canonical_key !== rep.canonicalKey.key && isSameUnmatchedEvent(row, rep))
+      if (!match) continue
+      if (match.canonical_key.startsWith('norm:') && rep.canonicalKey.type === 'mb') {
+        await db.from('listens').update({
+          recording_mbid: rep.recordingMbid,
+          release_mbid: rep.releaseMbid ?? null,
+          release_group_mbid: rep.releaseGroupMbid ?? null,
+          artist_mbid: rep.artistMbid ?? null,
+          canonical_key: rep.canonicalKey.key,
+          listenbrainz_id: rep.msid,
+          raw_data: rep.rawPayload as unknown as Json,
+        }).eq('id', match.id)
+        upgradedIds.add(rep.canonicalKey.key)
+        result.canonicalEventsUpdated++
+      } else {
+        absorbed.set(rep.canonicalKey.key, match.id)
       }
     }
   }
 
   // ── Step 4b: Upsert remaining canonical events ────────────────────────────
-  const allReps = [...mbReps.filter(r => !upgradedIds.has(r.canonicalKey.key)), ...normReps]
+  const allReps = [...mbReps, ...normReps].filter(r =>
+    !upgradedIds.has(r.canonicalKey.key) && !absorbed.has(r.canonicalKey.key))
   if (allReps.length > 0) {
     // Re-fetched listens must not downgrade attribution verified since ingest.
     const keys = allReps.map(r => r.canonicalKey.key)
@@ -200,10 +204,10 @@ export async function ingestBatch(
     .select('id, listenbrainz_id, listened_at, recording_mbid')
     .in('listenbrainz_id', allMsids)
 
-  if (canonicalRows && canonicalRows.length > 0) {
+  if ((canonicalRows && canonicalRows.length > 0) || absorbed.size > 0) {
     // Build map from canonical event's representative MSID → canonical id
     const msidToId: Record<string, string> = {}
-    for (const row of canonicalRows) {
+    for (const row of canonicalRows ?? []) {
       if (row.listenbrainz_id) msidToId[row.listenbrainz_id] = row.id
     }
 
@@ -211,7 +215,7 @@ export async function ingestBatch(
     for (const [canonicalKeyStr, group] of groups) {
       const rep = representatives.find(r => r.canonicalKey.key === canonicalKeyStr)
       if (!rep) continue
-      const listenId = msidToId[rep.msid]
+      const listenId = absorbed.get(canonicalKeyStr) ?? msidToId[rep.msid]
       if (!listenId) continue
 
       for (const entry of group) {

@@ -11,7 +11,7 @@ from typing import Literal
 
 import pandas as pd
 
-from lib.db import get_client
+from lib.db import get_client, fetch_all
 from lib.config import get_int
 
 
@@ -34,15 +34,15 @@ def run(entity_type: EntityType = "track") -> dict:
     cutoff = today - datetime.timedelta(days=new_lookback_days)
 
     # Fetch entity summaries
-    res = db.table("entity_listen_summary") \
-        .select("*") \
-        .eq("entity_type", entity_type) \
-        .execute()
+    summary_rows = fetch_all(lambda: db.table("entity_listen_summary")
+        .select("*")
+        .eq("entity_type", entity_type)
+        .order("entity_id"))
 
-    if not res.data:
+    if not summary_rows:
         return {"new": 0, "back": 0}
 
-    summaries = pd.DataFrame(res.data)
+    summaries = pd.DataFrame(summary_rows)
     summaries["first_listened_at"] = pd.to_datetime(summaries["first_listened_at"], utc=True)
     summaries["last_listened_at"] = pd.to_datetime(summaries["last_listened_at"], utc=True)
 
@@ -51,12 +51,12 @@ def run(entity_type: EntityType = "track") -> dict:
     mbid_col = {"track": "recording_mbid", "artist": "artist_mbid", "album": "release_group_mbid"}[entity_type]
     entity_ids = summaries["entity_id"].tolist()
 
-    listens_res = db.table("listens") \
-        .select(f"listened_at,{mbid_col}") \
-        .gte("listened_at", since) \
-        .execute()
+    listen_rows = fetch_all(lambda: db.table("listens")
+        .select(f"id,listened_at,{mbid_col}")
+        .gte("listened_at", since)
+        .order("listened_at").order("id"))
 
-    listens_df = pd.DataFrame(listens_res.data or [])
+    listens_df = pd.DataFrame(listen_rows)
 
     new_snapshots = []
     back_snapshots = []

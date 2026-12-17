@@ -238,17 +238,29 @@ describe('norm→mb upgrade path', () => {
     expect(normalizeEntry(unmatched).canonicalKey.key).not.toBe(normalizeEntry(matched).canonicalKey.key)
   })
 
-  it('groupByCanonical treats norm and mb keys as separate canonical events (ingest layer handles upgrade)', () => {
-    // Canonicalization doesn't merge norm: and mb: for the same listen — the ingest
-    // layer handles the upgrade by detecting (listened_at + track_name) overlap and
-    // issuing an UPDATE. At the grouping level they remain distinct canonical keys.
-    const unmatched = makeListen({ msid: 'a', ts: TS, track: 'Swimmers', artist: 'Wet Leg' })
+  it('groupByCanonical merges a matched and an unmatched entry for the same event, keeping the matched one', () => {
+    // Regression (2026-12-17): LB returned both entries for one playback; keeping
+    // them as separate canonical keys inserted the listen twice.
+    const unmatched = makeListen({ msid: 'a', ts: TS, track: 'Swimmers', artist: 'Wet Leg, Guest' })
     const matched = makeListen({ msid: 'b', ts: TS, track: 'Swimmers', artist: 'Wet Leg', recordingMbid: 'wl-swimmers' })
 
-    const { representatives } = groupByCanonical([unmatched, matched].map(normalizeEntry))
-    // Two distinct canonical keys; dedup within the same ingest batch is intentionally
-    // separate from upgrade detection (which requires a DB round-trip).
-    expect(representatives).toHaveLength(2)
+    const { representatives, groups } = groupByCanonical([unmatched, matched].map(normalizeEntry))
+    expect(representatives).toHaveLength(1)
+    expect(representatives[0].canonicalKey.type).toBe('mb')
+    expect(groups.get(representatives[0].canonicalKey.key)).toHaveLength(2)
+  })
+
+  it('groupByCanonical merges two different recording mappings of the same event', () => {
+    // "Running Red Lights": one entry mapped to the solo credit, one to the featured version
+    const a = makeListen({ msid: 'a', ts: TS, track: 'Running Red Lights', artist: 'The Avalanches', recordingMbid: 'rec-1' })
+    const b = makeListen({ msid: 'b', ts: TS, track: 'Running Red Lights', artist: 'The Avalanches, Rivers Cuomo', recordingMbid: 'rec-2' })
+    expect(groupByCanonical([a, b].map(normalizeEntry)).representatives).toHaveLength(1)
+  })
+
+  it('groupByCanonical keeps different titles at the same second separate', () => {
+    const a = makeListen({ msid: 'a', ts: TS, track: 'Track One', artist: 'X', recordingMbid: 'r1' })
+    const b = makeListen({ msid: 'b', ts: TS, track: 'Track Two', artist: 'X' })
+    expect(groupByCanonical([a, b].map(normalizeEntry)).representatives).toHaveLength(2)
   })
 })
 
