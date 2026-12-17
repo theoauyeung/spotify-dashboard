@@ -53,7 +53,7 @@ export type MBRecording = {
   id: string
   title: string
   length?: number
-  'isrc-list'?: string[]
+  isrcs?: string[]
   'artist-credit'?: MBArtistCredit[]
   releases?: Array<{
     id: string
@@ -80,7 +80,7 @@ export async function fetchReleaseGroup(mbid: string): Promise<MBReleaseGroup | 
 export async function fetchRelease(mbid: string): Promise<MBRelease | null> {
   await delay(MB_DELAY_MS)
   return mbFetch<MBRelease>(
-    `${MB_BASE}/release/${mbid}?fmt=json`
+    `${MB_BASE}/release/${mbid}?inc=release-groups&fmt=json`
   )
 }
 
