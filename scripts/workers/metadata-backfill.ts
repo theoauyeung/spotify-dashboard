@@ -75,13 +75,19 @@ async function main() {
     const attributionConfidence: 'inferred' | 'unresolved' =
       (spotifyAlbumId || lastfmReleaseMbid) ? 'inferred' : 'unresolved'
 
-    const updatePayload: Record<string, unknown> = { attribution_confidence: attributionConfidence }
+    const updatePayload: Record<string, unknown> = {}
     if (spotifyTrackId) updatePayload.spotify_track_id = spotifyTrackId
     if (spotifyAlbumId) updatePayload.spotify_album_id = spotifyAlbumId
     if (durationMs != null) updatePayload.duration_ms = durationMs
     if (lastfmReleaseMbid) updatePayload.release_mbid = lastfmReleaseMbid
 
-    const { error } = await db.from('listens').update(updatePayload).eq('id', entry.listen_id)
+    const { error } = Object.keys(updatePayload).length
+      ? await db.from('listens').update(updatePayload).eq('id', entry.listen_id)
+      : { error: null }
+    // Payload-level attribution only applies to listens no resolver has verified;
+    // re-running the backfill must never downgrade a resolved ('exact') listen.
+    await db.from('listens').update({ attribution_confidence: attributionConfidence })
+      .eq('id', entry.listen_id).is('release_mbid_specific', null)
     if (error) console.error(`  listen ${entry.listen_id}: ${error.message}`)
     else p1Updated++
   }

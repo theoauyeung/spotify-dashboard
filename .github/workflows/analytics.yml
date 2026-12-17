@@ -1,15 +1,22 @@
 name: Analytics
 
 on:
+  # Rotation + tests run right after each successful data pipeline run, so they
+  # always see fresh data however late GitHub starts the pipeline's cron.
+  workflow_run:
+    workflows: ["Daily Data Pipeline"]
+    types: [completed]
   schedule:
-    # Run daily at 09:00 UTC (after the main sync at 08:00 UTC)
-    - cron: '0 9 * * *'
+    # Era detection, weekly. Off the top of the hour: GitHub delays or drops
+    # :00 crons under load (09:00 runs started ~6.5 h late on 2026-12-17).
+    - cron: '23 10 * * 1'
   workflow_dispatch:   # Allow manual trigger from GitHub UI
 
 jobs:
   rotation:
     name: Rotation Classification
     runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
     steps:
       - uses: actions/checkout@v4
 
@@ -35,7 +42,7 @@ jobs:
     name: Era Detection
     runs-on: ubuntu-latest
     # Run weekly on Mondays (not every day — PELT is relatively expensive and data changes slowly)
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && contains(github.event.schedule, '0 9 * * 1'))
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '23 10 * * 1')
     steps:
       - uses: actions/checkout@v4
 

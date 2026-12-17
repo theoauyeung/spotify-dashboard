@@ -2,7 +2,9 @@ export interface StatsOverview {
   totalListens: number
   estimatedMinutes: number | null
   estimatedHours: number | null
-  durationCoverage: number            // 0–1
+  durationCoverage: number            // 0–1, share of listens with a known track duration
+  imputedMinutesShare: number         // 0–1, share of estimated minutes from imputed durations
+  cappedListens: number               // listens shortened to the gap since the previous listen
   uniqueTracks: number
   uniqueArtists: number
   uniqueAlbums: number
@@ -40,6 +42,7 @@ export interface TopAlbum {
   artistName: string
   artworkUrl: string | null
   listens: number
+  estimatedMinutes: number | null
   uniqueTracks: number
   rank: number
   rankChange: number | null
@@ -78,6 +81,7 @@ export interface PeriodComparison {
   listensDelta: number
   listensDeltaPercent: number
   minutesDelta: number | null
+  minutesDeltaPercent: number | null
   newTopArtist: string | null
 }
 
@@ -93,6 +97,12 @@ export interface StatsResponse {
   topArtists: TopArtist[]
   topTracks: TopTrack[]
   topAlbums: TopAlbum[]
+  /** Default orderings: artists and albums by minutes, tracks by plays. */
+  rankings: {
+    artists: { minutes: TopArtist[]; plays: TopArtist[] }
+    tracks: { plays: TopTrack[]; minutes: TopTrack[] }
+    albums: { minutes: TopAlbum[]; plays: TopAlbum[] }
+  }
   temporal: TemporalStats
   discovery: DiscoveryStats
   diversity: DiversityStats

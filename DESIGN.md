@@ -104,8 +104,22 @@ December 2026 is an introductory partial issue, not Issue 01. January 2027 is Vo
 
 - Implement one complete editorial page for approval before extending the design across the application
 - Do not reinterpret this visual identity without prior discussion
-- Do not use AI-generated illustrations or placeholder imagery
-- Do not use stock photography for artist portraits — use Cover Art Archive / Wikimedia sourced images only
+- Do not use AI-generated illustrations or stock photography
+- When no verified image exists, show the editorial fallback (artist initial in the serif, or the record glyph for releases on `#E8E5DF`), never a broken image
+
+---
+
+## Artwork Sources
+
+Artwork is resolved automatically by the enrichment worker and stored centrally (`artists.photo_url`, `albums.artwork_url`, with every candidate in `artwork_sources`). No manual step is needed when new artists or records enter the rankings.
+
+| Image | Provider, in priority order | Notes |
+|---|---|---|
+| Artist portraits | 1. Deezer (`cdn-images.dzcdn.net`), matched through the MusicBrainz URL relation (`verified`) or by exact name (`name-match`) · 2. Wikimedia Commons via Wikidata | Deezer occasionally supplies a graphic instead of a photograph; replace these in `/admin/artwork` |
+| Album covers / track thumbnails | 1. Cover Art Archive (`coverartarchive.org`, redirects to `*.archive.org`) · 2. iTunes Search API (`*.mzstatic.com`) | Tracks use their release group's cover |
+| Manual overrides | `/admin/artwork` (`photo_source` / `artwork_source` = `manual`) | Never overwritten by enrichment |
+
+All providers are free and need no paid API keys. Image hosts are listed once in `lib/artwork/hosts.ts`, which feeds `next.config.ts`; URLs are stored as `https`. Every image renders through `app/components/Artwork.tsx`: optimized image, then the original source, then the editorial fallback.
 
 ---
 

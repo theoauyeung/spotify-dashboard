@@ -18,6 +18,7 @@ import { createWorkerClient } from '../../lib/listenbrainz/ingest'
 import { getDeezerArtistPhoto } from '../../lib/enrichment/deezer'
 import { getItunesAlbumArt } from '../../lib/enrichment/itunes'
 import { normalizeImageUrl } from '../../lib/artwork/hosts'
+import { planAlbumLookups, buildListenUpdates, type AlbumResolution } from '../../lib/enrichment/link-albums'
 import { fetchReleaseGroup, fetchRecordingWithCredits, resolveSpotifyAlbumId, fetchRelease } from '../../lib/enrichment/musicbrainz'
 
 // ─── Config ───────────────────────────────────────────────────────────────────
@@ -681,6 +682,52 @@ async function printCoverageReport(db: DB): Promise<void> {
   console.log(`  Pending enrichment jobs: ${pendingJobs}`)
 }
 
+// ─── Retry album links for listens with no release group ─────────────────────
+
+const ALBUM_LINK_CAP = Number(process.env.ALBUM_LINK_CAP ?? 40)
+
+async function linkUnresolvedAlbums(db: DB): Promise<void> {
+  console.log('\n── Album link retry ────────────────────────────────────────────')
+  const { data: unlinked } = await db
+    .from('listens')
+    .select('id, spotify_album_id, release_mbid')
+    .is('release_group_mbid', null)
+    .order('listened_at', { ascending: false })
+  if (!unlinked || unlinked.length === 0) { console.log('  Nothing to link'); return }
+
+  const lookups = planAlbumLookups(unlinked, ALBUM_LINK_CAP)
+  const resolutions = new Map<string, AlbumResolution | null>()
+  for (const lk of lookups) {
+    try {
+      if (lk.kind === 'spotify') {
+        const r = await resolveSpotifyAlbumId(lk.id)
+        if (r && !r.releaseGroupMbid && r.releaseMbid) {
+          r.releaseGroupMbid = (await fetchRelease(r.releaseMbid))?.['release-group']?.id ?? null
+        }
+        resolutions.set(`spotify:${lk.id}`, r)
+      } else {
+        const rel = await fetchRelease(lk.id)
+        const rg = rel?.['release-group']?.id ?? null
+        resolutions.set(`release:${lk.id}`, rg ? { releaseGroupMbid: rg, releaseMbid: lk.id, confidence: 'inferred' } : null)
+      }
+    } catch { resolutions.set(`${lk.kind}:${lk.id}`, null) }
+  }
+
+  const updates = buildListenUpdates(unlinked, resolutions)
+  const newGroups = new Set<string>()
+  for (const [id, u] of updates) {
+    await db.from('listens').update(u).eq('id', id)
+    newGroups.add(u.release_group_mbid)
+  }
+  if (newGroups.size > 0) {
+    await db.from('enrichment_jobs').upsert(
+      [...newGroups].map(rg => ({ entity_type: 'album', entity_id: rg, status: 'pending', priority: 20 })),
+      { onConflict: 'entity_type,entity_id', ignoreDuplicates: true },
+    )
+  }
+  console.log(`  ${unlinked.length} unlinked listens, ${lookups.length} lookups, ${updates.size} linked, ${newGroups.size} albums queued`)
+}
+
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
 async function main() {
@@ -694,6 +741,8 @@ async function main() {
   }
 
   const db = createWorkerClient(SUPABASE_URL, SERVICE_KEY)
+
+  await linkUnresolvedAlbums(db)
 
   let processed = 0, succeeded = 0, failed = 0
 

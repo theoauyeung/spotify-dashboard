@@ -2,7 +2,7 @@ name: Daily Data Pipeline
 
 on:
   schedule:
-    - cron: '0 9 * * *'   # 09:00 UTC daily
+    - cron: '17 7 * * *'   # 07:17 UTC daily; off the top of the hour, when GitHub delays/drops crons
 
   workflow_dispatch:
     inputs:

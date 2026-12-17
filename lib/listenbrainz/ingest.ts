@@ -11,6 +11,7 @@
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { normalizeEntry, groupByCanonical, extractEnrichmentTargets, isSameUnmatchedEvent } from './canonicalize'
+import { mergeListenAttribution, type StoredAttribution } from './attribution'
 import { extractArtistCredits } from './normalize'
 import type { LBListen } from './types'
 import type { Json } from '@/lib/supabase/types'
@@ -157,13 +158,37 @@ export async function ingestBatch(
   // ── Step 4b: Upsert remaining canonical events ────────────────────────────
   const allReps = [...mbReps.filter(r => !upgradedIds.has(r.canonicalKey.key)), ...normReps]
   if (allReps.length > 0) {
-    const { error } = await db
-      .from('listens')
-      .upsert(allReps.map(toListenRow), {
-        onConflict: 'canonical_key',
-        ignoreDuplicates: false,
+    // Re-fetched listens must not downgrade attribution verified since ingest.
+    const keys = allReps.map(r => r.canonicalKey.key)
+    const storedByKey = new Map<string, StoredAttribution>()
+    for (let i = 0; i < keys.length; i += 100) {
+      const { data: stored } = await db
+        .from('listens')
+        .select('canonical_key, attribution_confidence, release_mbid_specific, spotify_album_id, release_mbid, duration_ms')
+        .in('canonical_key', keys.slice(i, i + 100))
+      for (const s of stored ?? []) storedByKey.set(s.canonical_key, s as StoredAttribution)
+    }
+    const rows = allReps.map(r => {
+      const row = toListenRow(r)
+      const merged = mergeListenAttribution(storedByKey.get(row.canonical_key) ?? null, {
+        attribution_confidence: row.attribution_confidence,
+        spotify_album_id: row.spotify_album_id,
+        release_mbid: row.release_mbid,
+        duration_ms: row.duration_ms,
       })
-    if (error) result.errors.push(`listens upsert: ${error.message}`)
+      return { ...row, ...merged }
+    })
+    // Rows that set release_mbid_specific and rows that don't must be sent
+    // separately: PostgREST upserts one column set per request.
+    const clearing = rows.filter(r => 'release_mbid_specific' in r)
+    const plain = rows.filter(r => !('release_mbid_specific' in r))
+    const errors: string[] = []
+    for (const batch of [plain, clearing]) {
+      if (batch.length === 0) continue
+      const { error } = await db.from('listens').upsert(batch, { onConflict: 'canonical_key', ignoreDuplicates: false })
+      if (error) errors.push(error.message)
+    }
+    if (errors.length) result.errors.push(`listens upsert: ${errors.join('; ')}`)
     else result.canonicalEventsCreated += allReps.length
   }
 
