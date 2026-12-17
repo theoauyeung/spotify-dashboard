@@ -76,6 +76,31 @@ export interface PersonalRecords {
   longestStreak: { days: number; start: string; end: string } | null
 }
 
+export interface CalendarBucket {
+  key: string
+  /** Inclusive local calendar dates (YYYY-MM-DD), clipped to the period. */
+  start: string
+  end: string
+  /** 'before-tracking': ends before the archive began; 'future': starts after today. */
+  state: 'active' | 'future' | 'before-tracking'
+  isCurrent: boolean
+  /** Estimated minutes, apportioned so buckets sum to overview.estimatedMinutes. */
+  minutes: number
+  plays: number
+  uniqueArtists: number
+  uniqueTracks: number
+  topArtist: { name: string; photoUrl: string | null; listens: number; minutes: number } | null
+  topTrack: { trackName: string; artistName: string; artworkUrl: string | null; listens: number; minutes: number } | null
+  topAlbum: { albumName: string; artistName: string; artworkUrl: string | null; listens: number; minutes: number } | null
+  /** Where clicking the bucket goes (offset as accepted by /api/stats/[period]). */
+  link: { period: 'weekly' | 'monthly'; offset: number } | null
+}
+
+export interface ListeningCalendar {
+  unit: 'week' | 'day' | 'month'
+  buckets: CalendarBucket[]
+}
+
 export interface PeriodComparison {
   previousPeriod: { start: string; end: string; isPartialComparison: boolean }
   listensDelta: number
@@ -93,11 +118,13 @@ export interface StatsResponse {
     isPartial: boolean
     trackingStartDate: string | null
   }
+  /** IANA timezone used for day and hour bucketing. */
+  timezone: string
   overview: StatsOverview
   topArtists: TopArtist[]
   topTracks: TopTrack[]
   topAlbums: TopAlbum[]
-  /** Default orderings: artists and albums by minutes, tracks by plays. */
+  /** Both orderings per category; topArtists/topTracks/topAlbums are the plays ordering. */
   rankings: {
     artists: { minutes: TopArtist[]; plays: TopArtist[] }
     tracks: { plays: TopTrack[]; minutes: TopTrack[] }
@@ -107,6 +134,7 @@ export interface StatsResponse {
   discovery: DiscoveryStats
   diversity: DiversityStats
   records: PersonalRecords
+  calendar: ListeningCalendar | null
   comparison: PeriodComparison | null
 }
 

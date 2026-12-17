@@ -1,174 +1,254 @@
 'use client'
 
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useParams, useRouter } from 'next/navigation'
-import { Artwork } from '@/app/components/Artwork'
+import Link from 'next/link'
+import { Artwork } from '../components/Artwork'
+import { ListeningCalendar } from '../components/ListeningCalendar'
+import type { StatsResponse, TopArtist, TopAlbum, TopTrack } from '@/lib/analytics/types'
+import { displayTitle, fullTitleHint } from '@/lib/display/titles'
+
+// The approved editorial design ("The Monthly Edit" mockup, 2026-12-17).
+// Palette, type and spacing follow that mockup; see DESIGN.md.
 
 type PeriodType = 'yearly' | 'monthly' | 'weekly'
+type Metric = 'plays' | 'minutes'
 
-interface StatsOverview {
-  totalListens: number
-  estimatedHours: number | null
-  uniqueArtists: number
-  uniqueTracks: number
-  uniqueAlbums: number
-  avgDailyListens: number
+const INK = '#292923'
+const IVORY = '#F7F5EF'
+const MUTED = '#686860'
+const BODY = '#3E3E38'
+const RULE = '#D8D5CC'
+const ROW = '#E5E2D9'
+const PLACEHOLDER = '#E8E5DF'
+const SERIF = 'var(--serif)'
+
+const YEARLY_OPENS = new Date('2027-01-01T00:00:00')
+const TRACKING_ORIGIN_MONTH = { y: 2026, m: 11 }            // December 2026 = issue 001
+const TRACKING_ORIGIN_WEEK = Date.parse('2026-12-14T08:00:00Z') // Monday, Pacific midnight
+const DAY_MS = 86_400_000
+const NUMBER_WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']
+
+// ─── Formatting ────────────────────────────────────────────────────────────────
+
+function fmt(iso: string | number, tz: string, opts: Intl.DateTimeFormatOptions) {
+  return new Intl.DateTimeFormat('en-GB', { ...opts, timeZone: tz }).format(new Date(iso))
 }
 
-interface TopArtist {
-  artistMbid: string | null
-  name: string
-  listens: number
-  sharePercent: number
-  photoUrl: string | null
-  rank: number
+/** 'YYYY-MM-DD' calendar dates from the API (already in the archive timezone). */
+function fmtDay(day: string, opts: Intl.DateTimeFormatOptions) {
+  return new Intl.DateTimeFormat('en-GB', { ...opts, timeZone: 'UTC' }).format(new Date(`${day}T12:00:00Z`))
 }
 
-interface TopTrack {
-  recordingMbid: string | null
-  trackName: string
-  artistName: string
-  listens: number
-  artworkUrl: string | null
-  rank: number
+function plural(n: number, one: string, many = `${one}s`) {
+  return `${n.toLocaleString()} ${n === 1 ? one : many}`
 }
 
-interface TopAlbum {
-  releaseGroupMbid: string | null
-  albumName: string
-  artistName: string
-  listens: number
-  artworkUrl: string | null
-  rank: number
+function minutes(m: number | null) {
+  return m == null ? '—' : m.toLocaleString()
 }
 
-interface TemporalStats {
-  byHour: number[]
+function words(n: number) {
+  return n <= 10 ? NUMBER_WORDS[n] : n.toLocaleString()
 }
 
-interface StatsData {
-  period: {
-    start: string
-    end: string
-    type: string
-    isPartial: boolean
-    trackingStartDate: string | null
+function capitalise(s: string) {
+  return s.charAt(0).toUpperCase() + s.slice(1)
+}
+
+function periodLabel(stats: StatsResponse, period: PeriodType) {
+  const { start, end } = stats.period
+  const tz = stats.timezone
+  if (period === 'monthly') return fmt(start, tz, { month: 'long', year: 'numeric' })
+  if (period === 'yearly') return fmt(start, tz, { year: 'numeric' })
+  const sameMonth = fmt(start, tz, { month: 'short' }) === fmt(end, tz, { month: 'short' })
+  const from = fmt(start, tz, sameMonth ? { day: 'numeric' } : { day: 'numeric', month: 'short' })
+  return `${from} – ${fmt(end, tz, { day: 'numeric', month: 'short', year: 'numeric' })}`
+}
+
+function issueLabel(stats: StatsResponse, period: PeriodType) {
+  const tz = stats.timezone
+  if (period === 'yearly') return `THE YEARLY EDIT · ${fmt(stats.period.start, tz, { year: 'numeric' })}`
+  if (period === 'weekly') {
+    const n = Math.max(1, Math.round((Date.parse(stats.period.start) - TRACKING_ORIGIN_WEEK) / (7 * DAY_MS)) + 1)
+    return `THE WEEKLY EDIT · ${String(n).padStart(3, '0')}`
   }
-  overview: StatsOverview
-  topArtists: TopArtist[]
-  topTracks: TopTrack[]
-  topAlbums: TopAlbum[]
-  temporal: TemporalStats
+  const y = Number(fmt(stats.period.start, tz, { year: 'numeric' }))
+  const m = Number(fmt(stats.period.start, tz, { month: 'numeric' })) - 1
+  const n = Math.max(1, (y - TRACKING_ORIGIN_MONTH.y) * 12 + (m - TRACKING_ORIGIN_MONTH.m) + 1)
+  return `THE MONTHLY EDIT · ${String(n).padStart(3, '0')}`
 }
 
-const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December']
-
-const DAY_ABBR = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-
-function formatPeriodHeading(stats: StatsData, period: PeriodType, offset: number): string {
-  const start = new Date(stats.period.start)
-  if (period === 'monthly') {
-    return `${MONTH_NAMES[start.getUTCMonth()]} ${start.getUTCFullYear()}.`
+function kicker(stats: StatsResponse, period: PeriodType) {
+  const tz = stats.timezone
+  const parts = [period === 'weekly' ? `WEEK OF ${fmt(stats.period.start, tz, { day: 'numeric', month: 'long', year: 'numeric' })}` : periodLabel(stats, period)]
+  parts.push(stats.period.isPartial ? 'IN PROGRESS' : 'COMPLETE')
+  const tracked = stats.period.trackingStartDate
+  if (tracked && Date.parse(tracked) > Date.parse(stats.period.start)) {
+    parts.push(`TRACKED SINCE ${fmt(tracked, 'UTC', { day: 'numeric', month: 'short' })}`)
   }
-  if (period === 'yearly') {
-    return `${start.getUTCFullYear()}.`
+  return parts.join(' · ').toUpperCase()
+}
+
+function timezoneName(tz: string) {
+  try {
+    const part = new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'longGeneric' })
+      .formatToParts(new Date()).find(p => p.type === 'timeZoneName')
+    return part?.value ?? tz
+  } catch {
+    return tz
   }
-  // Weekly
-  const end = new Date(stats.period.end)
-  end.setUTCDate(end.getUTCDate() - 1)
-  return `${start.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })} – ${end.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })}.`
 }
 
-function formatDateRange(stats: StatsData): string {
-  const start = new Date(stats.period.start)
-  const end = new Date(stats.period.end)
-  const startStr = start.toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' })
-  if (stats.period.isPartial) {
-    return `${startStr} – Present`
+function hourName(h: number) {
+  return h === 0 ? '12 am' : h < 12 ? `${h} am` : h === 12 ? '12 pm' : `${h - 12} pm`
+}
+
+const sameArtist = (credit: string, name: string) =>
+  credit.toLowerCase().split(/,\s*|\s+&\s+|\s+feat\.?\s+/).includes(name.toLowerCase())
+
+/** One or two sentences about the No. 1 artist, built only from this period's rankings. */
+function leadNote(artist: TopArtist, stats: StatsResponse): string {
+  const albums = new Map<string, TopAlbum>()
+  for (const a of [...stats.rankings.albums.minutes, ...stats.rankings.albums.plays]) {
+    if (sameArtist(a.artistName, artist.name) && !albums.has(a.albumName)) albums.set(a.albumName, a)
   }
-  end.setUTCDate(end.getUTCDate() - 1)
-  const endStr = end.toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' })
-  return `${startStr} – ${endStr}`
+  const top = [...albums.values()].sort((a, b) => (b.estimatedMinutes ?? 0) - (a.estimatedMinutes ?? 0)).slice(0, 2)
+  const track = [...stats.rankings.tracks.plays, ...stats.rankings.tracks.minutes]
+    .filter(t => sameArtist(t.artistName, artist.name))
+    .sort((a, b) => b.listens - a.listens)[0]
+
+  const sentences: string[] = []
+  const m = (a: TopAlbum) => a.estimatedMinutes != null ? ` (${a.estimatedMinutes} min)` : ''
+  if (top.length === 2) {
+    sentences.push(`${capitalise(words(artist.listens))} ${artist.listens === 1 ? 'play' : 'plays'} across ${top[0].albumName}${m(top[0])} and ${top[1].albumName}${m(top[1])}.`)
+  } else if (top.length === 1) {
+    sentences.push(`Mostly from ${top[0].albumName}${m(top[0])}.`)
+  }
+  if (track && track.listens >= 2) {
+    sentences.push(`${displayTitle(track.trackName)} was played ${words(track.listens)} times.`)
+  }
+  return sentences.join(' ')
 }
 
-function formatIssueLabel(period: PeriodType, offset: number, stats: StatsData): string {
-  if (period !== 'monthly') return ''
-  const start = new Date(stats.period.start)
-  // Sequential issue count from tracking start (Dec 2026 = 001)
-  const trackingOrigin = new Date('2026-12-01T00:00:00Z')
-  const months = (start.getUTCFullYear() - trackingOrigin.getUTCFullYear()) * 12
-    + (start.getUTCMonth() - trackingOrigin.getUTCMonth())
-  const issueNum = Math.max(1, months + 1)
-  return `THE MONTHLY EDIT · ${String(issueNum).padStart(3, '0')}`
-}
+// ─── Small pieces ──────────────────────────────────────────────────────────────
 
-// Inline record sleeve T mark (V3, medium weight)
-function BrandMark({ size = 28 }: { size?: number }) {
+function BrandMark({ size = 34 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" aria-hidden>
-      <circle cx="63" cy="50" r="27" fill="#292923" />
-      <circle cx="63" cy="50" r="19" fill="none" stroke="#F7F5EF" strokeWidth="1.5" />
-      <rect x="10" y="20" width="57" height="60" fill="#292923" stroke="#F7F5EF" strokeWidth="2" />
-      <rect x="18" y="28" width="41" height="44" fill="none" stroke="#F7F5EF" strokeWidth="1.2" />
-      <path d="M28 39 H49 M38.5 39 V62" fill="none" stroke="#F7F5EF" strokeWidth="3.8" strokeLinecap="butt" />
+      <circle cx="63" cy="50" r="27" fill={INK} />
+      <circle cx="63" cy="50" r="19" fill="none" stroke={IVORY} strokeWidth="1.5" />
+      <rect x="10" y="20" width="57" height="60" fill={INK} stroke={IVORY} strokeWidth="2" />
+      <rect x="18" y="28" width="41" height="44" fill="none" stroke={IVORY} strokeWidth="1.2" />
+      <path d="M28 39 H49 M38.5 39 V62" fill="none" stroke={IVORY} strokeWidth="3.8" strokeLinecap="butt" />
     </svg>
   )
 }
 
-function HourChart({ data }: { data: number[] }) {
-  const max = Math.max(...data, 1)
-  const h = 60
-  const barW = 10
-  const gap = 2
-  const totalW = 24 * (barW + gap) - gap
-  const labels = ['12am', '6am', '12pm', '6pm', '11pm']
-  const labelPositions = [0, 6, 12, 18, 23]
-
+function MetricToggle({ label, value, onChange }: { label: string; value: Metric; onChange: (m: Metric) => void }) {
   return (
-    <div style={{ overflowX: 'auto' }}>
-      <svg width={totalW} height={h + 20} viewBox={`0 0 ${totalW} ${h + 20}`} style={{ display: 'block', minWidth: totalW }}>
-        {data.map((v, i) => {
-          const barH = max > 0 ? Math.max(2, (v / max) * h) : 2
-          const x = i * (barW + gap)
-          const y = h - barH
-          return (
-            <rect key={i} x={x} y={y} width={barW} height={barH}
-              fill={v > 0 ? '#292923' : '#D8D5CC'} />
-          )
-        })}
-        {labelPositions.map((pos, i) => (
-          <text key={i} x={pos * (barW + gap) + barW / 2} y={h + 14}
-            textAnchor="middle" fontSize="8" fill="#686860" fontFamily="var(--sans)">
-            {labels[i]}
-          </text>
-        ))}
-      </svg>
+    <div role="group" aria-label={label} style={{ display: 'flex', fontSize: 12, border: `1px solid ${RULE}` }}>
+      {(['plays', 'minutes'] as const).map(m => (
+        <button key={m} type="button" aria-pressed={value === m} onClick={() => onChange(m)} style={{
+          border: 'none', padding: '0 14px', minHeight: 32, fontSize: 12, cursor: 'pointer',
+          background: value === m ? INK : 'transparent', color: value === m ? IVORY : INK,
+        }}>
+          {m === 'plays' ? 'Plays' : 'Minutes'}
+        </button>
+      ))}
     </div>
   )
 }
+
+function SectionHead({ title, children, size = 30 }: { title: string; children?: ReactNode; size?: number }) {
+  return (
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
+      <h2 style={{ fontFamily: SERIF, fontSize: size, fontWeight: 400, lineHeight: 1.2 }}>{title}</h2>
+      {children}
+    </div>
+  )
+}
+
+const label: CSSProperties = { fontSize: 11, letterSpacing: '0.12em', color: MUTED }
+const section: CSSProperties = { padding: '28px 0 32px', borderBottom: `1px solid ${RULE}` }
+
+function Bars({ values, gap, aria, labels }: { values: number[]; gap: number; aria: string; labels: ReactNode }) {
+  const max = Math.max(...values, 1)
+  return (
+    <>
+      <div role="img" aria-label={aria} style={{ display: 'flex', alignItems: 'flex-end', gap, height: 96, borderBottom: `1px solid ${INK}` }}>
+        {values.map((v, i) => (
+          <div key={i} style={{ flex: 1, background: INK, height: Math.max(v ? 3 : 1, Math.round((v / max) * 92)) }} />
+        ))}
+      </div>
+      {labels}
+    </>
+  )
+}
+
+// ─── Rotation and sync status (independent of the period) ─────────────────────
+
+interface RotationState {
+  available: boolean
+  daysRemaining?: number
+  data?: unknown[]
+}
+
+function useSideData() {
+  const [rotation, setRotation] = useState<{ new: RotationState | null; back: RotationState | null }>({ new: null, back: null })
+  const [lastSync, setLastSync] = useState<string | null>(null)
+  useEffect(() => {
+    const get = (u: string) => fetch(u).then(r => (r.ok ? r.json() : null)).catch(() => null)
+    Promise.all([get('/api/rotation/new'), get('/api/rotation/back')]).then(([n, b]) => setRotation({ new: n, back: b }))
+    get('/api/sync/status').then(s => {
+      const done = (s?.logs ?? []).find((l: { status: string; completed_at: string | null }) => l.status === 'completed' && l.completed_at)
+      setLastSync(done?.completed_at ?? null)
+    })
+  }, [])
+  return { rotation, lastSync }
+}
+
+function RotationBlock({ title, state, days, blurb }: { title: string; state: RotationState | null; days: number; blurb: string }) {
+  let body: string
+  if (!state) body = ''
+  else if (!state.available) {
+    const opens = new Date(Date.now() + (state.daysRemaining ?? days) * DAY_MS)
+    body = `${blurb} Unlocks around ${opens.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}${title.startsWith('New') ? ', or sooner with a Spotify history upload' : ''}.`
+  } else {
+    const n = state.data?.length ?? 0
+    body = n ? `${plural(n, 'entry', 'entries')} in rotation this week.` : 'Nothing has entered rotation this week.'
+  }
+  return (
+    <div style={{ flex: '1 1 380px' }}>
+      <h2 style={{ fontFamily: SERIF, fontSize: 26, fontWeight: 400 }}>{title}</h2>
+      <p style={{ marginTop: 8, fontSize: 13, lineHeight: 1.5, color: MUTED }}>{body}</p>
+    </div>
+  )
+}
+
+// ─── Page ──────────────────────────────────────────────────────────────────────
 
 export default function DashboardPage() {
   const params = useParams()
   const router = useRouter()
   const period = (params.period as PeriodType) ?? 'monthly'
+  const validPeriod = (['yearly', 'monthly', 'weekly'] as PeriodType[]).includes(period)
 
-  const [stats, setStats] = useState<StatsData | null>(null)
+  const [stats, setStats] = useState<StatsResponse | null>(null)
   const [statsError, setStatsError] = useState<string | null>(null)
   const [statsLoading, setStatsLoading] = useState(true)
   const [offset, setOffset] = useState(0)
+  const [artistMetric, setArtistMetric] = useState<Metric>('plays')
+  const [trackMetric, setTrackMetric] = useState<Metric>('plays')
+  const [albumMetric, setAlbumMetric] = useState<Metric>('plays')
 
   const [syncing, setSyncing] = useState(false)
   const [syncMsg, setSyncMsg] = useState<string | null>(null)
   const [spotifyFiles, setSpotifyFiles] = useState<FileList | null>(null)
   const [importing, setImporting] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
-
-  const validPeriods: PeriodType[] = ['yearly', 'monthly', 'weekly']
-  if (!validPeriods.includes(period)) {
-    router.replace('/monthly')
-    return null
-  }
+  const { rotation, lastSync } = useSideData()
+  const yearlyOpen = Date.now() >= YEARLY_OPENS.getTime()
 
   const fetchStats = useCallback(async (p: PeriodType, off: number) => {
     setStatsLoading(true)
@@ -189,14 +269,21 @@ export default function DashboardPage() {
   }, [])
 
   useEffect(() => {
-    setOffset(0)
-    fetchStats(period, 0)
-  }, [period, fetchStats])
+    if (!validPeriod) { router.replace('/monthly'); return }
+    // ?offset=-1 is the previous period (the Listening Calendar links use it)
+    const fromUrl = Math.min(0, parseInt(new URLSearchParams(window.location.search).get('offset') ?? '0') || 0)
+    setOffset(fromUrl)
+    fetchStats(period, fromUrl)
+  }, [period, validPeriod, fetchStats, router])
 
+  if (!validPeriod) return null
+
+  // dir -1 = previous period, +1 = next; offsets are 0 (current) or negative
   const navigate = (dir: -1 | 1) => {
-    const newOff = offset + dir
-    setOffset(newOff)
-    fetchStats(period, newOff)
+    const next = Math.min(0, offset + dir)
+    setOffset(next)
+    window.history.replaceState(null, '', next ? `/${period}?offset=${next}` : `/${period}`)
+    fetchStats(period, next)
   }
 
   const triggerSync = async () => {
@@ -231,365 +318,333 @@ export default function DashboardPage() {
     }
   }
 
-  // ─── Layout ────────────────────────────────────────────────────────────────
+  const ready = !statsLoading && stats && !statsError
+  const tracked = stats?.period.trackingStartDate
+  const atEarliest = !!stats && !!tracked && Date.parse(stats.period.start) - Date.parse(tracked) < DAY_MS
+  const unit = period === 'weekly' ? 'WEEK' : period === 'yearly' ? 'YEAR' : 'MONTH'
 
   return (
-    <div style={{ maxWidth: 1160, margin: '0 auto', padding: '0 24px 80px' }}>
+    <div style={{ background: IVORY, color: INK, minHeight: '100vh' }}>
+      <div className="ed-wrap">
 
-      {/* ── Masthead ─────────────────────────────────────────────────────── */}
-      <header style={{
-        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-        padding: '20px 0 16px',
-        borderBottom: '1px solid var(--rule)',
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <BrandMark size={28} />
-          <span style={{ fontSize: 15, fontWeight: 600, letterSpacing: '-0.01em', lineHeight: 1 }}>
-            Tay Music DB
-          </span>
-        </div>
-        <span style={{ fontSize: 11, color: 'var(--muted)', letterSpacing: '0.08em' }}>
-          EST. 2026
-        </span>
-      </header>
-
-      {/* ── Navigation ───────────────────────────────────────────────────── */}
-      <nav style={{
-        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-        padding: '12px 0',
-        borderBottom: '1px solid var(--rule)',
-        marginBottom: 36,
-      }}>
-        <div style={{ display: 'flex', gap: 24 }}>
-          {(['yearly', 'monthly', 'weekly'] as PeriodType[]).map(p => (
-            <button key={p} onClick={() => router.push(`/${p}`)} style={{
-              background: 'none', border: 'none', cursor: 'pointer',
-              fontSize: 13, color: p === period ? 'var(--ink)' : 'var(--muted)',
-              fontWeight: p === period ? 500 : 400,
-              paddingBottom: 2,
-              borderBottom: p === period ? '1px solid var(--ink)' : '1px solid transparent',
-              textTransform: 'capitalize',
-            }}>
-              {p.charAt(0).toUpperCase() + p.slice(1)}
-            </button>
-          ))}
-        </div>
-        <button onClick={() => router.push('/monthly')} style={{
-          background: 'none', border: 'none', cursor: 'pointer',
-          fontSize: 13, color: 'var(--muted)',
-        }}>
-          Archive
-        </button>
-      </nav>
-
-      {/* ── Coming soon (yearly) ─────────────────────────────────────────── */}
-      {!statsLoading && statsError === 'coming_soon' && (
-        <div style={{ padding: '64px 0' }}>
-          <p style={{ fontFamily: 'var(--serif)', fontSize: 36, fontWeight: 700, marginBottom: 12 }}>
-            Yearly view.
-          </p>
-          <p style={{ color: 'var(--muted)', fontSize: 14 }}>
-            Available from January 1, 2027. Keep listening.
-          </p>
-        </div>
-      )}
-
-      {!statsLoading && statsError && statsError !== 'coming_soon' && (
-        <p style={{ color: '#c0392b', fontSize: 13, padding: '32px 0' }}>{statsError}</p>
-      )}
-
-      {statsLoading && (
-        <p style={{ color: 'var(--muted)', fontSize: 13, padding: '32px 0' }}>Loading…</p>
-      )}
-
-      {!statsLoading && stats && (() => {
-        const featured = stats.topArtists.slice(0, 3)
-        const remaining = stats.topArtists.slice(3)
-        const topTracks = stats.topTracks.slice(0, 5)
-        const topAlbums = stats.topAlbums.slice(0, 3)
-        const hourData = stats.temporal?.byHour ?? new Array(24).fill(0)
-        const issueLabel = formatIssueLabel(period, offset, stats)
-        const periodHeading = formatPeriodHeading(stats, period, offset)
-        const dateRange = formatDateRange(stats)
-        const statusLabel = stats.period.isPartial ? 'In progress' : 'Complete'
-
-        return (
-          <>
-            {/* ── Period heading ─────────────────────────────────────────── */}
-            <section style={{ marginBottom: 40 }}>
-              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between' }}>
-                <div>
-                  {issueLabel && (
-                    <p style={{
-                      fontSize: 10, letterSpacing: '0.12em', textTransform: 'uppercase',
-                      color: 'var(--muted)', marginBottom: 8,
-                    }}>
-                      {issueLabel}
-                    </p>
-                  )}
-                  <h1 style={{
-                    fontFamily: 'var(--serif)', fontSize: 40, fontWeight: 700,
-                    letterSpacing: '-0.02em', lineHeight: 1.1, marginBottom: 8,
-                  }}>
-                    {periodHeading}
-                  </h1>
-                  <p style={{ fontSize: 12, color: 'var(--muted)' }}>
-                    {dateRange} · {statusLabel}
-                  </p>
-                </div>
-                <div style={{ display: 'flex', gap: 16, paddingTop: 4 }}>
-                  <button onClick={() => navigate(1)} style={chevronBtn}>‹</button>
-                  <button onClick={() => navigate(-1)} disabled={offset <= 0}
-                    style={{ ...chevronBtn, opacity: offset <= 0 ? 0.3 : 1 }}>›</button>
-                </div>
+        {/* ── Masthead ───────────────────────────────────────────────────── */}
+        <header style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 16, padding: '22px 0 18px', borderBottom: `1px solid ${INK}` }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <BrandMark />
+            <div>
+              <div style={{ fontFamily: SERIF, fontSize: 22, fontWeight: 700, letterSpacing: '-0.01em', lineHeight: 1 }}>Tay Music DB</div>
+              <div style={{ fontSize: 10, letterSpacing: '0.16em', color: MUTED, marginTop: 4, minHeight: 15 }}>
+                {stats && !statsError ? issueLabel(stats, period) : '\u00a0'}
               </div>
-            </section>
-
-            <div style={{ borderTop: '1px solid var(--rule)', marginBottom: 36 }} />
-
-            {/* ── Overview stats ─────────────────────────────────────────── */}
-            <section style={{ marginBottom: 48 }}>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '24px 0' }}>
-                {[
-                  { value: stats.overview.totalListens.toLocaleString(), label: 'Total listens' },
-                  { value: stats.overview.estimatedHours != null ? `${stats.overview.estimatedHours}h` : '—', label: 'Est. hours' },
-                  { value: stats.overview.uniqueArtists.toLocaleString(), label: 'Unique artists' },
-                  { value: stats.overview.uniqueTracks.toLocaleString(), label: 'Unique tracks' },
-                  { value: stats.overview.uniqueAlbums.toLocaleString(), label: 'Unique records' },
-                  { value: stats.overview.avgDailyListens > 0 ? stats.overview.avgDailyListens.toFixed(1) : '—', label: 'Daily average' },
-                ].map(({ value, label }) => (
-                  <div key={label}>
-                    <div style={{ fontSize: 32, fontWeight: 700, letterSpacing: '-0.03em', lineHeight: 1 }}>
-                      {value}
-                    </div>
-                    <div style={{ fontSize: 10, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '0.08em', marginTop: 5 }}>
-                      {label}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-
-            <div style={{ borderTop: '1px solid var(--rule)', marginBottom: 36 }} />
-
-            {/* ── The artists ────────────────────────────────────────────── */}
-            <section style={{ marginBottom: 48 }}>
-              <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 24 }}>
-                <h2 style={{ fontFamily: 'var(--serif)', fontSize: 24, fontWeight: 700 }}>The artists.</h2>
-                {stats.topArtists.length > 0 && (
-                  <span style={{ fontSize: 10, color: 'var(--muted)', letterSpacing: '0.1em', textTransform: 'uppercase' }}>
-                    Top Artists
-                  </span>
-                )}
-              </div>
-
-              {stats.topArtists.length === 0 ? (
-                <p style={{ fontSize: 13, color: 'var(--muted)' }}>No listening data yet for this period.</p>
-              ) : (
-                <>
-                  {/* Featured top 3 */}
-                  {featured.length > 0 && (
-                    <div style={{
-                      display: 'grid',
-                      gridTemplateColumns: `repeat(${Math.min(featured.length, 3)}, 1fr)`,
-                      gap: 2,
-                      marginBottom: 2,
-                    }}>
-                      {featured.map(artist => (
-                        <div key={artist.rank}>
-                          <div style={{ position: 'relative', aspectRatio: '3/4', overflow: 'hidden' }}>
-                            <Artwork
-                              src={artist.photoUrl}
-                              alt={artist.name}
-                              kind="artist"
-                              objectPosition="top center"
-                              sizes="(max-width: 768px) 33vw, 360px"
-                              priority={artist.rank === 1}
-                            />
-                          </div>
-                          <div style={{ padding: '10px 0 16px' }}>
-                            <div style={{ fontSize: 10, color: 'var(--muted)', marginBottom: 3 }}>
-                              {String(artist.rank).padStart(2, '0')}
-                            </div>
-                            <div style={{ fontSize: 14, fontWeight: 600, letterSpacing: '-0.01em' }}>{artist.name}</div>
-                            <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
-                              {artist.listens} {artist.listens === 1 ? 'listen' : 'listens'}
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Remaining artists list */}
-                  {remaining.map(artist => (
-                    <div key={artist.rank} style={{
-                      display: 'flex', alignItems: 'center',
-                      padding: '11px 0',
-                      borderTop: '1px solid var(--rule)',
-                    }}>
-                      <span style={{ fontSize: 11, color: 'var(--muted)', width: 28, flexShrink: 0 }}>
-                        {String(artist.rank).padStart(2, '0')}
-                      </span>
-                      <span style={{ flex: 1, fontSize: 14, fontWeight: 500 }}>{artist.name}</span>
-                      <span style={{ fontSize: 12, color: 'var(--muted)' }}>
-                        <strong style={{ color: 'var(--ink)', fontWeight: 600, marginRight: 4 }}>{artist.listens}</strong>
-                        listens
-                      </span>
-                    </div>
-                  ))}
-                </>
-              )}
-            </section>
-
-            <div style={{ borderTop: '1px solid var(--rule)', marginBottom: 36 }} />
-
-            {/* ── On repeat ──────────────────────────────────────────────── */}
-            <section style={{ marginBottom: 48 }}>
-              <h2 style={{ fontFamily: 'var(--serif)', fontSize: 24, fontWeight: 700, marginBottom: 20 }}>
-                On repeat.
-              </h2>
-              {topTracks.length === 0 ? (
-                <p style={{ fontSize: 13, color: 'var(--muted)' }}>No tracks yet.</p>
-              ) : topTracks.map((track, i) => (
-                <div key={track.rank} style={{
-                  display: 'flex', alignItems: 'center', gap: 14,
-                  padding: '12px 0',
-                  borderTop: i === 0 ? '1px solid var(--rule)' : undefined,
-                  borderBottom: '1px solid var(--rule)',
-                }}>
-                  <span style={{ fontSize: 11, color: 'var(--muted)', width: 20, flexShrink: 0 }}>
-                    {String(track.rank).padStart(2, '0')}
-                  </span>
-                  <div style={{ flexShrink: 0 }}>
-                    <Artwork src={track.artworkUrl} alt={track.trackName} kind="album" size={40} />
-                  </div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 13, fontWeight: 600, letterSpacing: '-0.01em', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      {track.trackName}
-                    </div>
-                    <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 1 }}>{track.artistName}</div>
-                  </div>
-                  <span style={{ fontSize: 12, color: 'var(--muted)', flexShrink: 0 }}>
-                    <strong style={{ color: 'var(--ink)', fontWeight: 600, marginRight: 4 }}>{track.listens}</strong>
-                    {track.listens === 1 ? 'play' : 'plays'}
-                  </span>
-                </div>
+            </div>
+          </div>
+          <nav aria-label="Period" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 24, fontSize: 13 }}>
+            <div style={{ display: 'flex', gap: 18 }}>
+              {(['weekly', 'monthly'] as const).map(p => (
+                <Link key={p} href={`/${p}`} aria-current={p === period ? 'page' : undefined} style={p === period
+                  ? { fontWeight: 600, borderBottom: `1px solid ${INK}`, paddingBottom: 2 }
+                  : { color: MUTED }}>
+                  {capitalise(p)}
+                </Link>
               ))}
-            </section>
-
-            <div style={{ borderTop: '1px solid var(--rule)', marginBottom: 36 }} />
-
-            {/* ── The records ────────────────────────────────────────────── */}
-            <section style={{ marginBottom: 48 }}>
-              <h2 style={{ fontFamily: 'var(--serif)', fontSize: 24, fontWeight: 700, marginBottom: 20 }}>
-                The records.
-              </h2>
-              {topAlbums.length === 0 ? (
-                <p style={{ fontSize: 13, color: 'var(--muted)' }}>No albums yet.</p>
+              {yearlyOpen ? (
+                <Link href="/yearly" aria-current={period === 'yearly' ? 'page' : undefined} style={period === 'yearly'
+                  ? { fontWeight: 600, borderBottom: `1px solid ${INK}`, paddingBottom: 2 }
+                  : { color: MUTED }}>Yearly</Link>
               ) : (
-                <div style={{
-                  display: 'grid',
-                  gridTemplateColumns: `repeat(${Math.min(topAlbums.length, 3)}, 1fr)`,
-                  gap: 2,
-                }}>
-                  {topAlbums.map(album => (
-                    <div key={album.rank}>
-                      <div style={{ position: 'relative', aspectRatio: '1/1', overflow: 'hidden' }}>
-                        <Artwork src={album.artworkUrl} alt={album.albumName} kind="album"
-                          sizes="(max-width: 768px) 33vw, 360px" />
-                      </div>
-                      <div style={{ padding: '10px 0 16px' }}>
-                        <div style={{ fontSize: 13, fontWeight: 600, letterSpacing: '-0.01em' }}>{album.albumName}</div>
-                        <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>{album.artistName}</div>
-                        <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 1 }}>
-                          {album.listens} {album.listens === 1 ? 'listen' : 'listens'}
-                        </div>
+                <span style={{ color: '#8A8A80' }}>Yearly <span style={{ fontSize: 10, letterSpacing: '0.08em' }}>· FROM JAN 2027</span></span>
+              )}
+            </div>
+            {stats && !statsError && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <button type="button" aria-label={`Previous ${unit.toLowerCase()}`} disabled={atEarliest || statsLoading} onClick={() => navigate(-1)}
+                  style={{ ...arrow, color: atEarliest ? '#B8B5AC' : INK, cursor: atEarliest ? 'default' : 'pointer' }}>‹</button>
+                <span style={{ fontFamily: SERIF, fontSize: 16, minWidth: 120, textAlign: 'center' }}>{periodLabel(stats, period)}</span>
+                <button type="button" aria-label={`Next ${unit.toLowerCase()}`} disabled={offset >= 0 || statsLoading} onClick={() => navigate(1)}
+                  style={{ ...arrow, color: offset >= 0 ? '#B8B5AC' : INK, cursor: offset >= 0 ? 'default' : 'pointer' }}>›</button>
+              </div>
+            )}
+          </nav>
+        </header>
+
+        {/* ── Yearly before 2027 ─────────────────────────────────────────── */}
+        {(statsError === 'coming_soon' || (period === 'yearly' && !yearlyOpen)) && (
+          <section style={{ padding: '56px 0 64px', borderBottom: `1px solid ${RULE}` }}>
+            <div style={label}>THE YEARLY EDIT</div>
+            <p style={{ fontFamily: SERIF, fontSize: 48, lineHeight: 1.05, marginTop: 12 }}>Opens on 1 January 2027.</p>
+            <p style={{ marginTop: 12, fontSize: 14, color: MUTED }}>The first full year of the archive starts then. Weekly and monthly editions are live now.</p>
+          </section>
+        )}
+
+        {statsError && statsError !== 'coming_soon' && (
+          <p style={{ color: '#A1301F', fontSize: 13, padding: '32px 0' }}>{statsError}</p>
+        )}
+        {statsLoading && <p style={{ color: MUTED, fontSize: 13, padding: '32px 0' }}>Loading…</p>}
+
+        {ready && stats.overview.totalListens === 0 && (
+          <>
+            <p style={{ fontFamily: SERIF, fontSize: 28, padding: '48px 0 40px', borderBottom: `1px solid ${RULE}` }}>Nothing has been played this {unit.toLowerCase()} yet.</p>
+            {stats.calendar && <ListeningCalendar calendar={stats.calendar} />}
+          </>
+        )}
+
+        {ready && stats.overview.totalListens > 0 && (() => {
+          const o = stats.overview
+          const artists = stats.rankings.artists[artistMetric]
+          const lead = artists[0]
+          const runners = artists.slice(1, 3)
+          const rest = artists.slice(3, 10)
+          const tracks = stats.rankings.tracks[trackMetric].slice(0, 6)
+          const albums = stats.rankings.albums[albumMetric].slice(0, 6)
+          const byPlays = artistMetric === 'plays'
+          const hours = stats.temporal.byHour
+          const peak = hours.indexOf(Math.max(...hours))
+          const days = stats.temporal.byDayOfWeek
+          const dayNames = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+          const rec = stats.records
+
+          const artistBig = (a: TopArtist) => (byPlays ? a.listens.toLocaleString() : minutes(a.estimatedMinutes))
+          const artistSmall = (a: TopArtist) => (byPlays ? `${minutes(a.estimatedMinutes)} min` : plural(a.listens, 'play'))
+          const artistLine = (a: TopArtist) => (byPlays
+            ? `${plural(a.listens, 'play')} · ${minutes(a.estimatedMinutes)} min`
+            : `${minutes(a.estimatedMinutes)} min · ${plural(a.listens, 'play')}`)
+          const albumLine = (a: TopAlbum) => (albumMetric === 'plays'
+            ? `${plural(a.listens, 'play')} · ${minutes(a.estimatedMinutes)} min`
+            : `${minutes(a.estimatedMinutes)} min · ${plural(a.listens, 'play')}`)
+
+          return (
+            <>
+              {/* ── Opening spread ─────────────────────────────────────── */}
+              <section style={{ display: 'flex', flexWrap: 'wrap', gap: '32px 56px', alignItems: 'flex-end', padding: '36px 0 32px', borderBottom: `1px solid ${RULE}` }}>
+                <div style={{ flex: '1 1 380px' }}>
+                  <div style={{ ...label, letterSpacing: '0.14em' }}>{kicker(stats, period)}</div>
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: 16, marginTop: 10, flexWrap: 'wrap' }}>
+                    <div className="ed-hero" style={{ fontFamily: SERIF, fontSize: 128, lineHeight: 0.9, fontWeight: 400, letterSpacing: '-0.03em' }}>
+                      {minutes(o.estimatedMinutes)}
+                    </div>
+                    <div>
+                      <div style={{ fontFamily: SERIF, fontSize: 26, fontStyle: 'italic', lineHeight: 1.1 }}>minutes listened</div>
+                      <div style={{ fontSize: 13, color: MUTED, marginTop: 6 }}>
+                        {o.estimatedHours != null ? `≈ ${o.estimatedHours} hours · ` : ''}estimated listening time
                       </div>
                     </div>
-                  ))}
+                  </div>
                 </div>
+                <dl className="ed-stats" style={{ flex: '1 1 460px', display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', borderLeft: `1px solid ${RULE}` }}>
+                  {[
+                    ['PLAYS', o.totalListens],
+                    ['ARTISTS', o.uniqueArtists],
+                    ['TRACKS', o.uniqueTracks],
+                    ['ALBUMS', o.uniqueAlbums],
+                    ['MIN / DAY', o.avgDailyMinutes != null ? Math.round(o.avgDailyMinutes) : null],
+                  ].map(([k, v], i) => (
+                    <div key={k as string} style={{ padding: '0 14px', borderRight: i < 4 ? `1px solid ${RULE}` : 'none' }}>
+                      <dt style={{ fontSize: 10, letterSpacing: '0.12em', color: MUTED }}>{k}</dt>
+                      <dd style={{ marginTop: 6, fontFamily: SERIF, fontSize: 30 }}>{v == null ? '—' : (v as number).toLocaleString()}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+
+              {/* ── The Artists ────────────────────────────────────────── */}
+              {lead && (
+                <section style={section}>
+                  <div style={{ marginBottom: 18 }}>
+                    <SectionHead title="The Artists">
+                      <MetricToggle label="Rank artists by" value={artistMetric} onChange={setArtistMetric} />
+                    </SectionHead>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '28px 36px' }}>
+                    <figure style={{ flex: '1.4 1 480px', minWidth: 0 }}>
+                      <div style={{ position: 'relative', width: '100%', aspectRatio: '16 / 10', maxHeight: 420, overflow: 'hidden', background: PLACEHOLDER }}>
+                        <Artwork key={lead.name} src={lead.photoUrl} alt={lead.name} kind="artist" priority
+                          sizes="(max-width: 768px) 100vw, 680px" objectPosition="center 30%" />
+                      </div>
+                    </figure>
+                    <div style={{ flex: '1 1 340px', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+                      <div style={{ ...label, letterSpacing: '0.14em' }}>NO. 1 ARTIST OF THE {unit}</div>
+                      <div className="ed-lead" style={{ fontFamily: SERIF, fontSize: 48, lineHeight: 1.02, marginTop: 10, letterSpacing: '-0.01em' }}>{lead.name}</div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 22px', marginTop: 16, alignItems: 'baseline' }}>
+                        <div>
+                          <span style={{ fontFamily: SERIF, fontSize: 34 }}>{artistBig(lead)}</span>{' '}
+                          <span style={{ fontSize: 13, color: MUTED }}>{byPlays ? (lead.listens === 1 ? 'play' : 'plays') : 'minutes'}</span>
+                        </div>
+                        <div style={{ fontSize: 13, color: MUTED }}>{artistSmall(lead)} · {lead.sharePercent}% of listening time</div>
+                      </div>
+                      <p style={{ marginTop: 12, fontSize: 14, lineHeight: 1.5, color: BODY }}>{leadNote(lead, stats)}</p>
+                      {runners.length > 0 && (
+                        <div style={{ borderTop: `1px solid ${RULE}`, marginTop: 20, paddingTop: 16, display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 18 }}>
+                          {runners.map(r => (
+                            <div key={r.name} style={{ minWidth: 0 }}>
+                              <div style={{ position: 'relative', width: '100%', aspectRatio: '4 / 3', overflow: 'hidden', background: PLACEHOLDER }}>
+                                <Artwork src={r.photoUrl} alt={r.name} kind="artist" sizes="(max-width: 768px) 50vw, 220px" objectPosition="center 25%" />
+                              </div>
+                              <div style={{ display: 'flex', gap: 8, alignItems: 'baseline', marginTop: 8 }}>
+                                <span style={{ fontFamily: SERIF, fontSize: 15, color: MUTED }}>{r.rank}</span>
+                                <span className="clip" title={r.name} style={{ fontFamily: SERIF, fontSize: 19 }}>{r.name}</span>
+                              </div>
+                              <div style={{ fontSize: 12, color: MUTED, marginTop: 2 }}>{artistLine(r)}</div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  {rest.length > 0 && (
+                    <ol style={{ listStyle: 'none', marginTop: 22, display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', columnGap: 36, borderTop: `1px solid ${RULE}` }}>
+                      {rest.map(a => (
+                        <li key={a.name} style={{ display: 'flex', alignItems: 'baseline', gap: 12, padding: '9px 0', borderBottom: `1px solid ${ROW}`, fontSize: 14 }}>
+                          <span style={{ fontFamily: SERIF, color: MUTED, width: 20 }}>{a.rank}</span>
+                          <span className="clip" title={a.name} style={{ flex: 1 }}>{a.name}</span>
+                          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{artistBig(a)}</span>
+                          <span style={{ fontSize: 12, color: MUTED, width: 64, textAlign: 'right' }}>{artistSmall(a)}</span>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </section>
               )}
-            </section>
 
-            <div style={{ borderTop: '1px solid var(--rule)', marginBottom: 36 }} />
+              {/* ── On Repeat + The Records ────────────────────────────── */}
+              <section style={{ ...section, display: 'flex', flexWrap: 'wrap', gap: '32px 48px' }}>
+                <div style={{ flex: '1 1 440px', minWidth: 0 }}>
+                  <SectionHead title="On Repeat">
+                    <MetricToggle label="Rank tracks by" value={trackMetric} onChange={setTrackMetric} />
+                  </SectionHead>
+                  <ol style={{ listStyle: 'none', borderTop: `1px solid ${INK}` }}>
+                    {tracks.map((t: TopTrack) => (
+                      <li key={`${t.trackName}|${t.artistName}`} style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '10px 0', borderBottom: `1px solid ${ROW}` }}>
+                        <span style={{ fontFamily: SERIF, color: MUTED, width: 18, fontSize: 15 }}>{t.rank}</span>
+                        <Artwork src={t.artworkUrl} alt="" kind="album" size={44} />
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div className="clip" title={fullTitleHint(t.trackName)} style={{ fontFamily: SERIF, fontSize: 17 }}>{displayTitle(t.trackName)}</div>
+                          <div className="clip" title={t.artistName} style={{ fontSize: 12, color: MUTED, marginTop: 2 }}>{t.artistName}</div>
+                        </div>
+                        <div style={{ textAlign: 'right', flex: 'none' }}>
+                          <div><span style={{ fontFamily: SERIF, fontSize: 24 }}>{t.listens}</span> <span style={{ fontSize: 11, color: MUTED }}>{t.listens === 1 ? 'play' : 'plays'}</span></div>
+                          <div style={{ fontSize: 11, color: MUTED }}>{minutes(t.estimatedMinutes)} min</div>
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+                <div style={{ flex: '1 1 440px', minWidth: 0 }}>
+                  <SectionHead title="The Records">
+                    <MetricToggle label="Rank albums by" value={albumMetric} onChange={setAlbumMetric} />
+                  </SectionHead>
+                  <ol style={{ listStyle: 'none', paddingTop: 14, borderTop: `1px solid ${INK}`, display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '18px 16px' }}>
+                    {albums.map(a => (
+                      <li key={`${a.albumName}|${a.artistName}`} style={{ minWidth: 0 }}>
+                        <div style={{ position: 'relative', width: '100%', aspectRatio: '1 / 1', overflow: 'hidden', background: PLACEHOLDER }}>
+                          <Artwork src={a.artworkUrl} alt={`${a.albumName} cover`} kind="album" sizes="(max-width: 768px) 33vw, 180px" />
+                        </div>
+                        <div style={{ display: 'flex', gap: 6, alignItems: 'baseline', marginTop: 8 }}>
+                          <span style={{ fontFamily: SERIF, fontSize: 13, color: MUTED }}>{a.rank}</span>
+                          <span className="clip" title={a.albumName} style={{ fontFamily: SERIF, fontSize: 15 }}>{a.albumName}</span>
+                        </div>
+                        <div className="clip" title={a.artistName} style={{ fontSize: 12, color: MUTED, marginTop: 1 }}>{a.artistName}</div>
+                        <div style={{ fontSize: 12, marginTop: 3 }}>{albumLine(a)}</div>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              </section>
 
-            {/* ── Listening habits ───────────────────────────────────────── */}
-            <section style={{ marginBottom: 48 }}>
-              <h2 style={{ fontFamily: 'var(--serif)', fontSize: 24, fontWeight: 700, marginBottom: 6 }}>
-                Listening habits.
-              </h2>
-              <p style={{ fontSize: 10, color: 'var(--muted)', letterSpacing: '0.1em', textTransform: 'uppercase', marginBottom: 20 }}>
-                Activity by hour
+              {/* ── The Listening Calendar ──────────────────────────────── */}
+              {stats.calendar && <ListeningCalendar calendar={stats.calendar} />}
+
+              {/* ── Listening Habits ───────────────────────────────────── */}
+              <section style={section}>
+                <h2 style={{ fontFamily: SERIF, fontSize: 30, fontWeight: 400, marginBottom: 18 }}>Listening Habits</h2>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '28px 48px' }}>
+                  <figure style={{ flex: '2 1 420px', minWidth: 0 }}>
+                    <figcaption style={{ ...label, marginBottom: 10 }}>PLAYS BY HOUR · {timezoneName(stats.timezone).toUpperCase()}</figcaption>
+                    <Bars values={hours} gap={3}
+                      aria={`Plays by hour of day. Busiest hour: ${hourName(peak)}, ${plural(hours[peak], 'play')}.`}
+                      labels={<div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: MUTED, marginTop: 6 }}><span>12 am</span><span>6 am</span><span>12 pm</span><span>6 pm</span><span>11 pm</span></div>} />
+                  </figure>
+                  <figure style={{ flex: '1 1 240px', minWidth: 0 }}>
+                    <figcaption style={{ ...label, marginBottom: 10 }}>PLAYS BY WEEKDAY</figcaption>
+                    <Bars values={days} gap={8}
+                      aria={`Plays by weekday: ${days.map((v, i) => `${dayNames[i]} ${v}`).join(', ')}.`}
+                      labels={<div style={{ display: 'flex', gap: 8, fontSize: 11, color: MUTED, marginTop: 6 }}>{['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d, i) => <span key={i} style={{ flex: 1, textAlign: 'center' }}>{d}</span>)}</div>} />
+                  </figure>
+                  <dl style={{ flex: '1 1 220px', display: 'flex', flexDirection: 'column', gap: 12, fontSize: 13 }}>
+                    {rec.mostListensInADay.listens > 0 && (
+                      <div><dt style={label}>BIGGEST DAY</dt><dd style={{ marginTop: 3 }}><span style={{ fontFamily: SERIF, fontSize: 22 }}>{plural(rec.mostListensInADay.listens, 'play')}</span> · {fmtDay(rec.mostListensInADay.date, { weekday: 'short', day: 'numeric', month: 'short' })}</dd></div>
+                    )}
+                    {rec.longestStreak && (
+                      <div><dt style={label}>LONGEST STREAK</dt><dd style={{ marginTop: 3 }}><span style={{ fontFamily: SERIF, fontSize: 22 }}>{plural(rec.longestStreak.days, 'day')}</span> · {rec.longestStreak.start === rec.longestStreak.end
+                        ? fmtDay(rec.longestStreak.start, { day: 'numeric', month: 'short' })
+                        : `${fmtDay(rec.longestStreak.start, { day: 'numeric' })}–${fmtDay(rec.longestStreak.end, { day: 'numeric', month: 'short' })}`}</dd></div>
+                    )}
+                    <div><dt style={label}>SPREAD</dt><dd style={{ marginTop: 3 }}>Top 10 artists account for {Math.round(stats.diversity.top10SharePercent)}% of plays; {plural(stats.discovery.newArtists, 'artist')} {stats.discovery.newArtists === 1 ? 'was' : 'were'} heard for the first time</dd></div>
+                  </dl>
+                </div>
+              </section>
+            </>
+          )
+        })()}
+
+        {/* ── Rotation ───────────────────────────────────────────────────── */}
+        {ready && (
+          <section style={{ display: 'flex', flexWrap: 'wrap', gap: '24px 48px', padding: '28px 0 30px', borderBottom: `1px solid ${RULE}` }}>
+            <RotationBlock title="New in Rotation" state={rotation.new} days={45} blurb="Needs 45 days of history to tell a new favourite from a passing play." />
+            <RotationBlock title="Back in Rotation" state={rotation.back} days={60} blurb="Needs 60 days of history to spot a return." />
+          </section>
+        )}
+
+        {/* ── Methodology ────────────────────────────────────────────────── */}
+        {ready && stats.overview.totalListens > 0 && (
+          <section style={{ padding: '24px 0 26px', borderBottom: `1px solid ${INK}` }}>
+            <h2 style={{ marginBottom: 12, fontSize: 11, letterSpacing: '0.14em', fontWeight: 600 }}>HOW THESE NUMBERS ARE MADE</h2>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px 40px', fontSize: 13, lineHeight: 1.55, color: BODY }}>
+              <p style={{ flex: '2 1 420px' }}>
+                Minutes are <strong>estimated listening time</strong>, not measured playback: Spotify reports each play to ListenBrainz but not how long it ran. Each play counts as its track length, cut short when the next play began sooner, so a skip counts only the seconds before it. Collaborations count fully in rankings and are split between the artists for shares of listening time.
               </p>
-              <HourChart data={hourData} />
-            </section>
+              <dl style={{ flex: '1 1 260px', display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 12 }}>
+                {[
+                  ['Track lengths known', `${Math.round(stats.overview.durationCoverage * 100)}%`],
+                  ['Minutes imputed', `${Math.round(stats.overview.imputedMinutesShare * 100)}%`],
+                  ['Plays cut short', stats.overview.cappedListens.toLocaleString()],
+                ].map(([k, v]) => (
+                  <div key={k}><dt style={{ fontSize: 11, color: MUTED }}>{k}</dt><dd style={{ marginTop: 2, fontFamily: SERIF, fontSize: 22 }}>{v}</dd></div>
+                ))}
+              </dl>
+            </div>
+          </section>
+        )}
 
-            <div style={{ borderTop: '1px solid var(--rule)', marginBottom: 36 }} />
-
-            {/* ── New in Rotation ────────────────────────────────────────── */}
-            <section style={{ marginBottom: 36 }}>
-              <h2 style={{ fontFamily: 'var(--serif)', fontSize: 24, fontWeight: 700, marginBottom: 10 }}>
-                New in Rotation.
-              </h2>
-              <p style={{ fontSize: 13, color: 'var(--muted)', lineHeight: 1.6 }}>
-                Your listening story is just beginning. Discoveries will appear here as your archive grows.
-              </p>
-            </section>
-
-            <div style={{ borderTop: '1px solid var(--rule)', marginBottom: 36 }} />
-
-            {/* ── Back in Rotation ───────────────────────────────────────── */}
-            <section style={{ marginBottom: 48 }}>
-              <h2 style={{ fontFamily: 'var(--serif)', fontSize: 24, fontWeight: 700, marginBottom: 10 }}>
-                Back in Rotation.
-              </h2>
-              <p style={{ fontSize: 13, color: 'var(--muted)', lineHeight: 1.6 }}>
-                Returning favorites will appear once enough listening history has accumulated.
-              </p>
-            </section>
-
-            <div style={{ borderTop: '1px solid var(--rule)', marginBottom: 36 }} />
-
-            {/* ── Sync controls (utility section) ───────────────────────── */}
-            <section style={{ marginBottom: 24 }}>
-              <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-                <button onClick={triggerSync} disabled={syncing} style={utilBtn}>
-                  {syncing ? 'Syncing…' : 'Sync Now'}
-                </button>
-                <label style={{ cursor: 'pointer' }}>
-                  <span style={{ ...utilBtn, display: 'inline-block' }}>Import Spotify History</span>
-                  <input ref={fileInputRef} type="file" accept=".json" multiple style={{ display: 'none' }}
-                    onChange={e => setSpotifyFiles(e.target.files)} />
-                </label>
-                {spotifyFiles && spotifyFiles.length > 0 && (
-                  <button onClick={importSpotify} disabled={importing} style={utilBtn}>
-                    {importing ? 'Importing…' : `Upload ${spotifyFiles.length} file${spotifyFiles.length > 1 ? 's' : ''}`}
-                  </button>
-                )}
-                {syncMsg && <span style={{ fontSize: 12, color: 'var(--muted)' }}>{syncMsg}</span>}
-              </div>
-            </section>
-          </>
-        )
-      })()}
+        {/* ── Footer ─────────────────────────────────────────────────────── */}
+        <footer style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 10, paddingTop: 16, fontSize: 12, color: MUTED }}>
+          <span>
+            Tay Music DB · synced daily from ListenBrainz
+            {lastSync && ` · last sync ${new Date(lastSync).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}`}
+          </span>
+          <span>Metadata: MusicBrainz · Artwork: Cover Art Archive, Deezer, iTunes</span>
+        </footer>
+        <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap', marginTop: 14, fontSize: 12 }}>
+          <button type="button" onClick={triggerSync} disabled={syncing} style={utilBtn}>{syncing ? 'Syncing…' : 'Sync now'}</button>
+          <label style={{ ...utilBtn, display: 'inline-flex', alignItems: 'center' }}>
+            Import Spotify history
+            <input ref={fileInputRef} type="file" accept=".json" multiple style={{ display: 'none' }}
+              onChange={e => setSpotifyFiles(e.target.files)} />
+          </label>
+          {spotifyFiles && spotifyFiles.length > 0 && (
+            <button type="button" onClick={importSpotify} disabled={importing} style={utilBtn}>
+              {importing ? 'Importing…' : `Upload ${plural(spotifyFiles.length, 'file')}`}
+            </button>
+          )}
+          {syncMsg && <span role="status" style={{ color: MUTED }}>{syncMsg}</span>}
+        </div>
+      </div>
     </div>
   )
 }
 
-const chevronBtn: React.CSSProperties = {
-  background: 'none', border: 'none', cursor: 'pointer',
-  fontSize: 22, color: 'var(--muted)', padding: '0 4px',
-  lineHeight: 1,
-}
+const arrow: CSSProperties = { width: 44, height: 44, border: 'none', background: 'none', fontSize: 18 }
 
-const utilBtn: React.CSSProperties = {
-  background: 'none',
-  border: '1px solid var(--rule)',
-  borderRadius: 2,
-  padding: '6px 14px',
-  fontSize: 11,
-  cursor: 'pointer',
-  color: 'var(--muted)',
-  letterSpacing: '0.04em',
+const utilBtn: CSSProperties = {
+  background: 'none', border: 'none', padding: '12px 0', fontSize: 12, color: MUTED,
+  textDecoration: 'underline', textUnderlineOffset: 3, cursor: 'pointer',
 }

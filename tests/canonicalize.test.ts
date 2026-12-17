@@ -27,7 +27,7 @@ function makeListen(overrides: {
     track_metadata: {
       track_name: overrides.track,
       artist_name: overrides.artist,
-      release_name: null,
+      release_name: undefined,
       mbid_mapping: Object.keys(mm).length > 0 ? (mm as LBListen['track_metadata']['mbid_mapping']) : undefined,
       additional_info: overrides.spotifyId ? { spotify_id: overrides.spotifyId } : {},
     },
@@ -255,6 +255,16 @@ describe('norm→mb upgrade path', () => {
     const a = makeListen({ msid: 'a', ts: TS, track: 'Running Red Lights', artist: 'The Avalanches', recordingMbid: 'rec-1' })
     const b = makeListen({ msid: 'b', ts: TS, track: 'Running Red Lights', artist: 'The Avalanches, Rivers Cuomo', recordingMbid: 'rec-2' })
     expect(groupByCanonical([a, b].map(normalizeEntry)).representatives).toHaveLength(1)
+  })
+
+  it('groupByCanonical merges one playback sent by two clients with title case differences', () => {
+    // Regression (2026-12-17): the Spotify client (unmapped, with Spotify id) and the
+    // Last.fm importer (mapped, different capitalisation) each submitted the same play.
+    const spotify = makeListen({ msid: 'a', ts: TS, track: 'Bobby in Phoenix (feat. Bobby Womack)', artist: 'Gorillaz, Bobby Womack', spotifyId: 'https://open.spotify.com/track/x' })
+    const lastfm = makeListen({ msid: 'b', ts: TS, track: 'Bobby In Phoenix (feat. Bobby Womack)', artist: 'Gorillaz', recordingMbid: 'rec-bip' })
+    const { representatives, groups } = groupByCanonical([spotify, lastfm].map(normalizeEntry))
+    expect(representatives).toHaveLength(1)
+    expect(groups.get(representatives[0].canonicalKey.key)).toHaveLength(2)
   })
 
   it('groupByCanonical keeps different titles at the same second separate', () => {

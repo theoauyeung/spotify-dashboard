@@ -3,10 +3,11 @@ import { normalizeImageUrl } from '@/lib/artwork/hosts'
 import { estimateListenDurations, type DurationEstimate } from './listening-time'
 import { aggregateArtists, rankEntities, toMinutes, type CreditRow } from './rankings'
 import { fetchAll, fetchIn } from './fetch-all'
+import { bucketSpecs, buildCalendar, daysBetween, localDate, mondayOf, type BucketAggregate } from './calendar'
 import { displayAlbumName } from '@/lib/display'
 import { createServerClient } from '@/lib/supabase/server'
 import { getTimezone, getAnalyticsConfigNumber } from '@/lib/config/settings'
-import type { StatsResponse, StatsOptions, TopArtist, TopTrack, TopAlbum, TemporalStats, DiscoveryStats, DiversityStats, PersonalRecords, PeriodComparison } from './types'
+import type { StatsResponse, StatsOptions, ListeningCalendar, TopArtist, TopTrack, TopAlbum, TemporalStats, DiscoveryStats, DiversityStats, PersonalRecords, PeriodComparison } from './types'
 import type { Period } from './periods'
 
 const LISTEN_COLUMNS = 'id, listened_at, track_name, artist_name, album_name, recording_mbid, artist_mbid, release_group_mbid, source, duration_ms'
@@ -46,7 +47,7 @@ export async function getStats(period: Period, options: StatsOptions = {}): Prom
 
   const listens = await loadListens(db, start, end)
   if (listens.length === 0) {
-    return buildEmptyResponse(period, timezone)
+    return { ...buildEmptyResponse(period, timezone), calendar: await computeCalendar(db, period, [], [], new Map(), timezone) }
   }
 
   const [durations, credits] = await Promise.all([
@@ -69,12 +70,15 @@ export async function getStats(period: Period, options: StatsOptions = {}): Prom
       computeRecords(listens, period, timezone),
     ])
 
+  const calendar = await computeCalendar(db, period, listens, credits, msByListen, timezone)
+
   let comparison: PeriodComparison | null = null
   if (options.includeComparison !== false) {
     comparison = await computeComparison(db, period, overview.totalListens, overview.estimatedMinutes, topArtistsByMinutes, timezone)
   }
 
-  const topArtists = topArtistsByMinutes, topTracks = topTracksByPlays, topAlbums = topAlbumsByMinutes
+  // Rankings default to plays for every category; the minutes ordering is under `rankings`.
+  const topArtists = topArtistsByPlays, topTracks = topTracksByPlays, topAlbums = topAlbumsByPlays
 
   return {
     period: {
@@ -84,6 +88,7 @@ export async function getStats(period: Period, options: StatsOptions = {}): Prom
       isPartial: period.isPartial,
       trackingStartDate: period.trackingStartDate?.toISOString() ?? null,
     },
+    timezone,
     overview,
     topArtists,
     topTracks,
@@ -97,7 +102,79 @@ export async function getStats(period: Period, options: StatsOptions = {}): Prom
     discovery,
     diversity,
     records,
+    calendar,
     comparison,
+  }
+}
+
+// The Listening Calendar: weeks of a month, days of a week, months of a year.
+// Uses the same per-listen minute estimates as the overview, so the buckets add
+// up to the headline minutes and plays.
+async function computeCalendar(db: DB, period: Period, listens: Listen[], credits: CreditRow[], msByListen: Map<string, number>, timezone: string): Promise<ListeningCalendar | null> {
+  if (period.type === 'range') return null
+  const firstDay = localDate(period.start, timezone)
+  const lastDay = localDate(new Date(period.end.getTime() - 1), timezone)
+  const today = localDate(new Date(), timezone)
+  const trackingStart = period.trackingStartDate ? period.trackingStartDate.toISOString().slice(0, 10) : null
+  const { unit, specs } = bucketSpecs(period.type, firstDay, lastDay)
+  const buckets = buildCalendar(specs, listens, credits, msByListen, timezone, today, trackingStart)
+
+  const artistMbids = buckets.map(b => b.topArtist?.mbid).filter(Boolean) as string[]
+  const rgMbids = buckets.flatMap(b => [b.topTrack?.rgMbid, b.topAlbum?.rgMbid]).filter(Boolean) as string[]
+  const [artistRows, meta] = await Promise.all([
+    fetchIn<{ artist_mbid: string; photo_url: string | null }>([...new Set(artistMbids)],
+      chunk => db.from('artists').select('artist_mbid, photo_url').in('artist_mbid', chunk).order('artist_mbid')),
+    albumMeta(db, [...new Set(rgMbids)]),
+  ])
+  const photo = new Map(artistRows.map(a => [a.artist_mbid, normalizeImageUrl(a.photo_url)]))
+
+  const link = (b: BucketAggregate) => {
+    if (b.state !== 'active') return null
+    if (unit === 'week') return { period: 'weekly' as const, offset: -Math.round(daysBetween(b.anchor, mondayOf(today)) / 7) }
+    if (unit === 'month') {
+      const months = (Number(today.slice(0, 4)) - Number(b.anchor.slice(0, 4))) * 12 + (Number(today.slice(5, 7)) - Number(b.anchor.slice(5, 7)))
+      return { period: 'monthly' as const, offset: -months }
+    }
+    return null
+  }
+
+  return {
+    unit,
+    buckets: buckets.map(b => ({
+      key: b.key,
+      start: b.start,
+      end: b.end,
+      state: b.state,
+      isCurrent: b.isCurrent,
+      plays: b.plays,
+      minutes: b.minutes,
+      uniqueArtists: b.uniqueArtists,
+      uniqueTracks: b.uniqueTracks,
+      topArtist: b.topArtist && {
+        name: b.topArtist.name,
+        photoUrl: b.topArtist.mbid ? (photo.get(b.topArtist.mbid) ?? null) : null,
+        listens: b.topArtist.listens,
+        minutes: Math.round(b.topArtist.ms / 60_000),
+      },
+      topTrack: b.topTrack && {
+        trackName: b.topTrack.name,
+        artistName: b.topTrack.artistName,
+        artworkUrl: b.topTrack.rgMbid ? normalizeImageUrl(meta.get(b.topTrack.rgMbid)?.artwork_url) : null,
+        listens: b.topTrack.listens,
+        minutes: Math.round(b.topTrack.ms / 60_000),
+      },
+      topAlbum: b.topAlbum && (() => {
+        const m = b.topAlbum!.rgMbid ? meta.get(b.topAlbum!.rgMbid) : undefined
+        return {
+          albumName: m ? displayAlbumName({ ...m, fallback: b.topAlbum!.name }) : b.topAlbum!.name,
+          artistName: b.topAlbum!.artistName,
+          artworkUrl: normalizeImageUrl(m?.artwork_url),
+          listens: b.topAlbum!.listens,
+          minutes: Math.round(b.topAlbum!.ms / 60_000),
+        }
+      })(),
+      link: link(b),
+    })),
   }
 }
 
@@ -433,6 +510,7 @@ function buildEmptyResponse(period: Period, timezone: string): StatsResponse {
       isPartial: period.isPartial,
       trackingStartDate: period.trackingStartDate?.toISOString() ?? null,
     },
+    timezone,
     overview: {
       totalListens: 0, estimatedMinutes: null, estimatedHours: null,
       durationCoverage: 0, imputedMinutesShare: 0, cappedListens: 0,
@@ -447,6 +525,7 @@ function buildEmptyResponse(period: Period, timezone: string): StatsResponse {
     discovery: { newArtists: 0, newTracks: 0, newAlbums: 0, newVsReturning: { new: 0, returning: 0 } },
     diversity: { top5SharePercent: 0, top10SharePercent: 0, shannonEntropy: 0, effectiveArtistCount: 0 },
     records: { mostListensInADay: { date: '', listens: 0 }, mostRepeatedTrack: null, longestStreak: null },
+    calendar: null,
     comparison: null,
   }
 }

@@ -20,3 +20,22 @@ body {
 a { color: inherit; text-decoration: none; }
 
 button { font-family: var(--sans); }
+
+/* ── Editorial layout (approved mockup, 2026-12-17) ─────────────────────── */
+.ed-wrap { max-width: 1200px; margin: 0 auto; padding: 0 40px 48px; }
+.clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+a:hover { color: var(--muted); }
+
+@media (max-width: 720px) {
+  .ed-wrap { padding: 0 20px 40px; }
+  .ed-hero { font-size: 88px !important; }
+  .ed-lead { font-size: 36px !important; }
+  .ed-stats { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; row-gap: 16px; border-left: none !important; }
+  .ed-stats > div { border-right: none !important; padding-left: 0 !important; }
+  .cal-grid.cal-month { grid-template-columns: repeat(6, minmax(0, 1fr)) !important; }
+  .cal-grid button { padding: 8px 4px 0 !important; min-height: 128px !important; }
+  .cal-num { font-size: 20px !important; }
+  .cal-dot { display: none; }
+  .cal-now { display: block; }
+}

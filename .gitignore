@@ -37,3 +37,29 @@ docs/artwork-compare.html
 # Misc
 *.log
 .vercel
+
+# ── Personal listening data never belongs in this public repo ──────────────
+# Merge audits, exports and backups live outside the repo
+# (see docs/METHODOLOGY.md); raw payloads stay in the lb_raw_entries table.
+docs/audit/
+exports/
+backups/
+*.bundle
+*.csv
+*.tsv
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.sql.gz
+# Spotify / ListenBrainz / Last.fm exports
+StreamingHistory*.json
+Streaming_History*.json
+endsong*.json
+my_spotify_data/
+listens*.json
+*listenbrainz*export*.json
+# Any env file except the placeholder template
+.env.*
+!.env.example
+tsconfig.tsbuildinfo

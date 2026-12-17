@@ -1,0 +1,62 @@
+# How listening minutes are estimated
+
+Tay Music DB reports **estimated listening time**, not measured playback.
+Spotify sends each play to ListenBrainz with the moment it was logged, but not
+how long the track actually ran. Every minute figure on the dashboard (the
+headline, the rankings, the Listening Calendar) comes from the same per-play
+estimate in `lib/analytics/listening-time.ts`.
+
+## The per-play estimate
+
+1. **Track length.** Each play starts from its track length, taken in this order:
+   the length ListenBrainz sent with the play; the length of the recording in our
+   catalogue (`tracks.duration_ms`, from MusicBrainz); the average known length of
+   the period's other plays (marked *imputed*); 3½ minutes if nothing is known.
+2. **Cut short by the next play.** `listened_at` marks when a play was logged,
+   which for Spotify submissions is when it ended. A play cannot have run longer
+   than the time since the previous play ended, so each play is capped at that
+   gap. A track skipped after 20 seconds counts 20 seconds, not its full length.
+   The listen just before the period is loaded so the first play is capped too.
+3. **No other adjustment.** Pauses are not detected (a paused-then-finished play
+   counts at most its track length), and a play with no following play is never
+   cut.
+
+The methodology panel on the dashboard shows, for the period: the share of plays
+with a known track length, the share of minutes that came from imputed lengths,
+and how many plays were cut short.
+
+## Attribution
+
+- **Rankings** credit every artist on a collaboration with the full play and its
+  full minutes ("FIND YOUR WINGS" counts in full for Tyler, The Creator and for
+  Kali Uchis).
+- **Shares of listening time** split a collaboration's minutes evenly between its
+  artists, so shares add up to 100%.
+- **The Listening Calendar** assigns each play to the local calendar day it was
+  logged on (in the archive timezone, America/Los_Angeles by default), and rounds
+  each week's or day's minutes so the buckets add up exactly to the headline.
+
+## Why December's estimate changed from 588 to 398 minutes
+
+The earlier figure (≈ 588 minutes, shown as 9.8 estimated hours) added up the
+**full length of every play**. Two things changed:
+
+| Step | Plays | Minutes |
+| --- | ---: | ---: |
+| Earlier estimate: full track length of every stored play, duplicates included | 134 | ≈ 588 |
+| Duplicate submissions removed (same playback stored twice) | 128 | 555 |
+| Each play capped at the time until the next play (skips) | 128 | 396 |
+
+- **Duplicates (≈ 33 min).** Six playbacks had been stored twice, either
+  because a play was re-ingested after its MusicBrainz match arrived, or because
+  both Spotify and the Last.fm importer submitted it. Each was merged into one
+  listen; the raw ListenBrainz submissions are kept.
+- **Skips (159 min).** 78 of December's 128 plays ended sooner than their track
+  length: 28 within 40 seconds (clear skips) and 36 at 80% or more of the track
+  (near-complete plays), with the rest in between. Counting those at full length
+  overstated time by about 40%.
+
+The dashboard showed 398 minutes after the cap but before the last four
+duplicate merges. The merged rows had been capped almost to nothing (each ended
+in the same second as its twin), so removing them took off only 2 minutes. The
+current figure for December is in the dashboard's methodology panel.
