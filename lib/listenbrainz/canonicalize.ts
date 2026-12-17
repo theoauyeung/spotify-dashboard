@@ -77,7 +77,7 @@ export function isSameUnmatchedEvent(
 }
 
 /** Identity of a playback: the second it ended plus its (case-folded) title. */
-function eventKey(e: { listenedAt: Date; trackName: string }): string {
+export function eventKey(e: { listenedAt: Date; trackName: string }): string {
   return `${Math.floor(e.listenedAt.getTime() / 1000)}|${e.trackName.toLowerCase().trim()}`
 }
 

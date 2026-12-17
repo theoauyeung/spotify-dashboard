@@ -21,7 +21,7 @@
  */
 
 import { createWorkerClient, ingestBatch } from '../../lib/listenbrainz/ingest'
-import { getCanonicalKey } from '../../lib/listenbrainz/canonicalize'
+import { groupByCanonical, normalizeEntry, eventKey } from '../../lib/listenbrainz/canonicalize'
 import type { LBListen } from '../../lib/listenbrainz/types'
 
 // ─── Config ───────────────────────────────────────────────────────────────────
@@ -69,14 +69,6 @@ async function fetchAllInWindow(minTs: number, maxTs: number): Promise<LBListen[
   return all
 }
 
-// ─── Canonical key derivation from raw LB entry ───────────────────────────────
-
-function lbCanonicalKey(listen: LBListen): string {
-  const mm = listen.track_metadata.mbid_mapping ?? {}
-  const recordingMbid = mm.recording_mbid ?? null
-  return getCanonicalKey(listen.listened_at, recordingMbid, listen.track_metadata.track_name).key
-}
-
 // ─── Main reconciliation pass ─────────────────────────────────────────────────
 
 type DB = ReturnType<typeof createWorkerClient>
@@ -97,56 +89,46 @@ async function runReconciliation(
   const lbEntries = await fetchAllInWindow(startTs, endTs)
   console.log(`  LB raw entries: ${lbEntries.length}`)
 
-  // Build canonical key set from LB (deduplicated)
-  const lbCanonicalKeys = new Map<string, LBListen>()  // key → best entry
-  for (const entry of lbEntries) {
-    const key = lbCanonicalKey(entry)
-    const existing = lbCanonicalKeys.get(key)
-    if (!existing || lbCanonicalKey(entry) > lbCanonicalKey(existing)) {
-      lbCanonicalKeys.set(key, entry)
-    }
+  // Compare by EVENT identity (end second + title), the same rule ingest uses:
+  // one playback can appear in LB as several entries in different mapping
+  // states, which per-entry canonical keys would count as separate events.
+  const lbEvents = new Map<string, LBListen>()  // event key → best entry
+  const { representatives } = groupByCanonical(lbEntries.map(normalizeEntry))
+  for (const rep of representatives) lbEvents.set(eventKey(rep), rep.rawPayload)
+  console.log(`  LB canonical events: ${lbEvents.size}`)
+
+  // ── DB side (paginated: PostgREST caps responses at 1,000 rows) ───────────
+  const dbListens: Array<{ id: string; listened_at: string; track_name: string }> = []
+  for (let from = 0; ; from += 1000) {
+    const { data } = await db
+      .from('listens')
+      .select('id, listened_at, track_name')
+      .gte('listened_at', windowStart.toISOString())
+      .lt('listened_at', windowEnd.toISOString())
+      .order('listened_at').order('id')
+      .range(from, from + 999)
+    dbListens.push(...(data ?? []))
+    if (!data || data.length < 1000) break
   }
-  console.log(`  LB canonical events: ${lbCanonicalKeys.size}`)
+  console.log(`  DB canonical events: ${dbListens.length}`)
 
-  // ── DB side ───────────────────────────────────────────────────────────────
-  const { data: dbListens } = await db
-    .from('listens')
-    .select('id, listened_at, recording_mbid, track_name, listenbrainz_id')
-    .gte('listened_at', windowStart.toISOString())
-    .lt('listened_at', windowEnd.toISOString())
-
-  console.log(`  DB canonical events: ${dbListens?.length ?? 0}`)
-
-  // Build canonical key set from DB
-  const dbCanonicalKeys = new Set<string>()
-  for (const row of dbListens ?? []) {
-    const key = getCanonicalKey(
-      Math.floor(new Date(row.listened_at).getTime() / 1000),
-      row.recording_mbid ?? null,
-      row.track_name
-    ).key
-    dbCanonicalKeys.add(key)
-  }
+  const dbEventKey = (row: { listened_at: string; track_name: string }) =>
+    eventKey({ listenedAt: new Date(row.listened_at), trackName: row.track_name })
+  const dbEvents = new Set(dbListens.map(dbEventKey))
 
   // ── Find missing events ───────────────────────────────────────────────────
   const missingEntries: LBListen[] = []
-  for (const [key, entry] of lbCanonicalKeys) {
-    if (!dbCanonicalKeys.has(key)) {
-      missingEntries.push(entry)
-    }
+  for (const [key, entry] of lbEvents) {
+    if (!dbEvents.has(key)) missingEntries.push(entry)
   }
 
   console.log(`  Missing from DB: ${missingEntries.length}`)
 
-  // ── Detect duplicates in DB ───────────────────────────────────────────────
+  // ── Detect duplicates in DB (same playback stored more than once) ─────────
   const dbKeysSeen = new Set<string>()
   let duplicateCount = 0
-  for (const row of dbListens ?? []) {
-    const key = getCanonicalKey(
-      Math.floor(new Date(row.listened_at).getTime() / 1000),
-      row.recording_mbid ?? null,
-      row.track_name
-    ).key
+  for (const row of dbListens) {
+    const key = dbEventKey(row)
     if (dbKeysSeen.has(key)) duplicateCount++
     dbKeysSeen.add(key)
   }
@@ -172,9 +154,9 @@ async function runReconciliation(
     window_end: windowEnd.toISOString(),
     report_type: reportType,
     lb_raw_count: lbEntries.length,
-    lb_canonical_count: lbCanonicalKeys.size,
+    lb_canonical_count: lbEvents.size,
     db_raw_count: 0,  // would need lb_raw_entries count query
-    db_canonical_count: dbListens?.length ?? 0,
+    db_canonical_count: dbListens.length,
     missing_count: missingEntries.length,
     duplicate_count: duplicateCount,
     recovered_count: recoveredCount,

@@ -168,19 +168,23 @@ export async function ingestBatch(
     for (let i = 0; i < keys.length; i += 100) {
       const { data: stored } = await db
         .from('listens')
-        .select('canonical_key, attribution_confidence, release_mbid_specific, spotify_album_id, release_mbid, duration_ms')
+        .select('canonical_key, attribution_confidence, release_mbid_specific, spotify_album_id, release_mbid, duration_ms, release_group_mbid')
         .in('canonical_key', keys.slice(i, i + 100))
-      for (const s of stored ?? []) storedByKey.set(s.canonical_key, s as StoredAttribution)
+      for (const s of stored ?? []) storedByKey.set(s.canonical_key, s as StoredAttribution & { release_group_mbid: string | null })
     }
     const rows = allReps.map(r => {
       const row = toListenRow(r)
-      const merged = mergeListenAttribution(storedByKey.get(row.canonical_key) ?? null, {
+      const stored = storedByKey.get(row.canonical_key) as (StoredAttribution & { release_group_mbid: string | null }) | undefined
+      const merged = mergeListenAttribution(stored ?? null, {
         attribution_confidence: row.attribution_confidence,
         spotify_album_id: row.spotify_album_id,
         release_mbid: row.release_mbid,
         duration_ms: row.duration_ms,
       })
-      return { ...row, ...merged }
+      // An album link found later (album-link retry, enrichment) must survive
+      // a re-fetch whose payload has no release group of its own.
+      const release_group_mbid = row.release_group_mbid ?? stored?.release_group_mbid ?? null
+      return { ...row, ...merged, release_group_mbid }
     })
     // Rows that set release_mbid_specific and rows that don't must be sent
     // separately: PostgREST upserts one column set per request.
