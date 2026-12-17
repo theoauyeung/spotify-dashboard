@@ -3,6 +3,7 @@ import {
   fetchReleaseGroup,
   resolveSpotifyAlbumId,
 } from '../lib/enrichment/musicbrainz'
+import { displayAlbumName, displayArtistName } from '../lib/display'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -57,5 +58,48 @@ describe('resolveSpotifyAlbumId', () => {
     vi.stubGlobal('fetch', async () => ({ status: 404, ok: false, json: async () => ({}) }))
     const result = await resolveSpotifyAlbumId('nonexistent')
     expect(result).toBeNull()
+  })
+})
+
+describe('displayAlbumName', () => {
+  it('prefers display_name_override over all', () => {
+    expect(displayAlbumName({
+      display_name_override: 'My Override',
+      spotify_release_name: 'Spotify Name',
+      mb_title: 'MB Title',
+    })).toBe('My Override')
+  })
+
+  it('falls through to spotify_release_name when no override', () => {
+    expect(displayAlbumName({
+      display_name_override: null,
+      spotify_release_name: 'Blonde',
+      mb_title: 'Blond',
+    })).toBe('Blonde')
+  })
+
+  it('falls through to mb_title when no override or spotify name', () => {
+    expect(displayAlbumName({
+      display_name_override: null,
+      spotify_release_name: null,
+      mb_title: 'Blond',
+    })).toBe('Blond')
+  })
+
+  it('falls through to fallback when all are null', () => {
+    expect(displayAlbumName({
+      display_name_override: null,
+      spotify_release_name: null,
+      mb_title: null,
+      fallback: 'raw lb name',
+    })).toBe('raw lb name')
+  })
+
+  it('returns Unknown Album when everything is null', () => {
+    expect(displayAlbumName({})).toBe('Unknown Album')
+  })
+
+  it('Blonde/Blond — spotify title wins over MB canonical', () => {
+    expect(displayAlbumName({ mb_title: 'Blond', spotify_release_name: 'Blonde' })).toBe('Blonde')
   })
 })
