@@ -8,11 +8,17 @@
  * Then open docs/artwork-compare.html in your browser.
  */
 
-import { writeFileSync } from 'fs'
+import { writeFileSync, readFileSync } from 'fs'
 import { createClient } from '@supabase/supabase-js'
-import { config } from 'dotenv'
 
-config({ path: '.env.local' })
+// Load .env.local manually (dotenv is not a project dependency)
+try {
+  const env = readFileSync('.env.local', 'utf8')
+  for (const line of env.split('\n')) {
+    const m = line.match(/^([^#=]+)=(.*)$/)
+    if (m) process.env[m[1].trim()] ??= m[2].trim()
+  }
+} catch { /* running with env vars already set */ }
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!
 const SERVICE_KEY  = process.env.SUPABASE_SERVICE_ROLE_KEY!
