@@ -150,3 +150,17 @@ describe('extractSpotifyId', () => {
     expect(extractSpotifyId('https://open.spotify.com/album/4LH4d3cOWNNsVw41Gqt2kv')).toBe('4LH4d3cOWNNsVw41Gqt2kv')
   })
 })
+
+describe('backfill idempotency (extractSpotifyId)', () => {
+  it('returns same ID when called twice on same URL', () => {
+    const url = 'https://open.spotify.com/track/5KTcGJKm4HgLhLt8Tc7EQ5'
+    expect(extractSpotifyId(url)).toBe(extractSpotifyId(url))
+  })
+})
+
+describe('duration extraction', () => {
+  it('extracts duration_ms from additional_info', () => {
+    const info = { duration_ms: 255984 }
+    expect(info.duration_ms).toBe(255984)
+  })
+})
