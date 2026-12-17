@@ -285,6 +285,7 @@ async function processAlbum(db: DB, entityId: string): Promise<void> {
             entity_type: 'album',
             entity_id: entityId,
             provider: 'itunes',
+            provider_entity_id: String(itunes.collectionId),
             image_url: itunes.artworkUrl,
             image_type: 'front',
             attribution: itunes.attribution,

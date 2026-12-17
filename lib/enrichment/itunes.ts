@@ -16,6 +16,7 @@ export type ItunesAlbumResult = {
   artworkUrl: string
   attribution: string
   itunesAlbumUrl: string
+  collectionId: number
 }
 
 /** Scales an mzstatic.com artwork URL from 100×100 to 1000×1000. */
@@ -50,17 +51,19 @@ export async function getItunesAlbumArt(
 
     const results = data.results ?? []
     const match = results.find(r => {
-      const artistMatch = r.artistName.toLowerCase() === artistName.toLowerCase()
-      const albumMatch = r.collectionName.toLowerCase() === albumTitle.toLowerCase()
+      const artistMatch = r.artistName.toLowerCase().includes(artistName.toLowerCase())
+      const albumMatch = r.collectionName.toLowerCase().includes(albumTitle.toLowerCase())
       return artistMatch && albumMatch
     })
 
     if (!match?.artworkUrl100) return null
 
+    const collectionViewUrl = match.collectionViewUrl
     return {
       artworkUrl: scaleItunesUrl(match.artworkUrl100),
-      attribution: 'iTunes / Apple',
-      itunesAlbumUrl: match.collectionViewUrl ?? `https://music.apple.com/album/${match.collectionId}`,
+      attribution: `iTunes / Apple — ${collectionViewUrl ?? `https://music.apple.com/album/${match.collectionId}`}`,
+      itunesAlbumUrl: collectionViewUrl ?? `https://music.apple.com/album/${match.collectionId}`,
+      collectionId: match.collectionId,
     }
   } catch {
     return null
