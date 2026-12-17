@@ -4,6 +4,7 @@ import {
   resolveSpotifyAlbumId,
 } from '../lib/enrichment/musicbrainz'
 import { displayAlbumName, displayArtistName } from '../lib/display'
+import { extractSpotifyId } from '../lib/listenbrainz/canonicalize'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -101,5 +102,23 @@ describe('displayAlbumName', () => {
 
   it('Blonde/Blond — spotify title wins over MB canonical', () => {
     expect(displayAlbumName({ mb_title: 'Blond', spotify_release_name: 'Blonde' })).toBe('Blonde')
+  })
+})
+
+describe('extractSpotifyId', () => {
+  it('extracts bare ID from spotify:track:ID URI format', () => {
+    expect(extractSpotifyId('spotify:track:5KTcGJKm4HgLhLt8Tc7EQ5')).toBe('5KTcGJKm4HgLhLt8Tc7EQ5')
+  })
+
+  it('extracts bare ID from https://open.spotify.com/track/ID URL format', () => {
+    expect(extractSpotifyId('https://open.spotify.com/track/5KTcGJKm4HgLhLt8Tc7EQ5')).toBe('5KTcGJKm4HgLhLt8Tc7EQ5')
+  })
+
+  it('returns null for undefined', () => {
+    expect(extractSpotifyId(undefined)).toBeNull()
+  })
+
+  it('extracts bare ID from https://open.spotify.com/album/ID URL format', () => {
+    expect(extractSpotifyId('https://open.spotify.com/album/4LH4d3cOWNNsVw41Gqt2kv')).toBe('4LH4d3cOWNNsVw41Gqt2kv')
   })
 })

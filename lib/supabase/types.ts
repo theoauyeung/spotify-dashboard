@@ -75,13 +75,20 @@ export type ArtistInsert = Artist
 export interface Album {
   release_group_mbid: string
   release_mbid: string | null
-  album_name: string
+  mb_title: string
+  spotify_release_name: string | null
+  display_name_override: string | null
+  first_release_date: string | null
+  release_group_type: string | null
+  secondary_types: string[] | null
   artist_mbid: string | null
   release_date: string | null
   album_type: string | null
   total_tracks: number | null
   artwork_url: string | null
   artwork_source: string | null
+  image_broken: boolean | null
+  image_last_checked_at: string | null
   enriched_at: string | null
 }
 

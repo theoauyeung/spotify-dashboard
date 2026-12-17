@@ -4,7 +4,10 @@ import type { ListenInsert, Json } from '@/lib/supabase/types'
 function extractSpotifyId(uri?: string): string | null {
   if (!uri) return null
   const parts = uri.split(':')
-  return parts.length === 3 && parts[1] === 'track' ? parts[2] : null
+  if (parts.length === 3 && parts[1] === 'track') return parts[2]
+  const urlMatch = uri.match(/open\.spotify\.com\/[^/]+\/([A-Za-z0-9]+)/)
+  if (urlMatch) return urlMatch[1]
+  return null
 }
 
 export interface ArtistCreditRow {

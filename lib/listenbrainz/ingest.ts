@@ -81,21 +81,44 @@ export async function ingestBatch(
   const mbReps = representatives.filter(r => r.canonicalKey.type === 'mb')
   const normReps = representatives.filter(r => r.canonicalKey.type === 'normalized')
 
-  const toListenRow = (r: typeof representatives[0]) => ({
-    listenbrainz_id: r.msid,
-    listened_at: r.listenedAt.toISOString(),
-    track_name: r.trackName,
-    artist_name: r.artistName,
-    album_name: (r.rawPayload.track_metadata.release_name ?? null) as string | null,
-    recording_mbid: r.recordingMbid ?? null,
-    release_mbid: r.releaseMbid ?? null,
-    release_group_mbid: r.releaseGroupMbid ?? null,
-    artist_mbid: r.artistMbid ?? null,
-    spotify_track_id: r.spotifyTrackId,
-    canonical_key: r.canonicalKey.key,
-    source: 'listenbrainz' as const,
-    raw_data: r.rawPayload as unknown as Json,
-  })
+  const toListenRow = (r: typeof representatives[0]) => {
+    const info = r.rawPayload.track_metadata.additional_info ?? {}
+
+    // Extract spotify_album_id — URL format: https://open.spotify.com/album/ID
+    const spotifyAlbumIdRaw = info.spotify_album_id as string | undefined
+    const spotifyAlbumId = spotifyAlbumIdRaw
+      ? (spotifyAlbumIdRaw.match(/open\.spotify\.com\/album\/([A-Za-z0-9]+)/)?.[1] ?? spotifyAlbumIdRaw)
+      : null
+
+    // Last.fm sends a real MB release MBID via lastfm_release_mbid
+    const lastfmReleaseMbid = (info.lastfm_release_mbid as string | undefined) ?? null
+    const durationMs = (info.duration_ms as number | undefined) ?? null
+
+    // Attribution confidence at ingest time
+    const attributionConfidence: 'exact' | 'inferred' | 'unresolved' =
+      spotifyAlbumId ? 'inferred'
+      : lastfmReleaseMbid ? 'inferred'
+      : 'unresolved'
+
+    return {
+      listenbrainz_id: r.msid,
+      listened_at: r.listenedAt.toISOString(),
+      track_name: r.trackName,
+      artist_name: r.artistName,
+      album_name: (r.rawPayload.track_metadata.release_name ?? null) as string | null,
+      recording_mbid: r.recordingMbid ?? null,
+      release_mbid: r.releaseMbid ?? lastfmReleaseMbid ?? null,
+      release_group_mbid: r.releaseGroupMbid ?? null,
+      artist_mbid: r.artistMbid ?? null,
+      spotify_track_id: r.spotifyTrackId,
+      spotify_album_id: spotifyAlbumId,
+      duration_ms: durationMs,
+      attribution_confidence: attributionConfidence,
+      canonical_key: r.canonicalKey.key,
+      source: 'listenbrainz' as const,
+      raw_data: r.rawPayload as unknown as Json,
+    }
+  }
 
   // ── Step 4a: Upgrade unmatched → matched (MBID resolution) ───────────────
   // If an MB-matched representative corresponds to a listen that was previously
