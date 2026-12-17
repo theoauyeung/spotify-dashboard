@@ -17,6 +17,7 @@ import { createHash } from 'crypto'
 import { createWorkerClient } from '../../lib/listenbrainz/ingest'
 import { getDeezerArtistPhoto } from '../../lib/enrichment/deezer'
 import { getItunesAlbumArt } from '../../lib/enrichment/itunes'
+import { fetchReleaseGroup, fetchRecordingWithCredits, resolveSpotifyAlbumId, fetchRelease } from '../../lib/enrichment/musicbrainz'
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
@@ -57,18 +58,6 @@ async function fetchJson<T>(url: string, ua = UA): Promise<T | null> {
 }
 
 // ─── MusicBrainz ─────────────────────────────────────────────────────────────
-
-async function fetchRecording(mbid: string) {
-  await delay(MB_DELAY_MS)
-  return fetchJson<{
-    id: string; title: string; length?: number
-    'artist-credit'?: Array<{ artist: { id: string; name: string } }>
-    releases?: Array<{
-      id: string; title: string
-      'release-group'?: { id: string; 'primary-type'?: string; 'first-release-date'?: string }
-    }>
-  }>(`${MB_BASE}/recording/${mbid}?inc=artist-credits+releases+release-groups&fmt=json`)
-}
 
 async function fetchArtistMB(mbid: string) {
   await delay(MB_DELAY_MS)
@@ -123,31 +112,73 @@ async function fetchWikidataPhoto(wikidataId: string): Promise<{ url: string; at
 type DB = ReturnType<typeof createWorkerClient>
 
 async function processRecording(db: DB, entityId: string): Promise<void> {
-  const recording = await fetchRecording(entityId)
-  if (!recording) throw new Error('Recording not found in MusicBrainz')
+  const result = await fetchRecordingWithCredits(entityId)
+  if (!result) throw new Error('Recording not found in MusicBrainz')
 
-  const artistCredit = recording['artist-credit']?.[0]?.artist
+  const { recording, credits } = result
   const release = recording.releases?.[0]
   const releaseGroup = release?.['release-group']
+
+  // Find track position for this specific recording
+  let trackNumber: number | null = null
+  let discNumber: number | null = null
+  for (let releaseIdx = 0; releaseIdx < (recording.releases ?? []).length; releaseIdx++) {
+    const rel = recording.releases![releaseIdx]
+    if (!rel.media) continue
+    for (let d = 0; d < rel.media.length; d++) {
+      const tracks = rel.media[d].tracks ?? []
+      const matchingTrack = tracks.find(t =>
+        (t as unknown as { recording?: { id: string } }).recording?.id === entityId
+      )
+      if (matchingTrack) {
+        trackNumber = matchingTrack.position
+        discNumber = d + 1
+        break
+      }
+    }
+    if (trackNumber !== null) break
+  }
+
+  const isrc = recording.isrcs?.[0] ?? null
 
   await db.from('tracks').upsert({
     recording_mbid: entityId,
     track_name: recording.title,
     duration_ms: recording.length ?? null,
-    artist_mbid: artistCredit?.id ?? null,
+    artist_mbid: credits[0]?.artist?.id ?? null,
     release_mbid: release?.id ?? null,
     release_group_mbid: releaseGroup?.id ?? null,
     spotify_track_id: null,
     artwork_url: null,
     artwork_source: null,
+    isrc,
+    track_number: trackNumber,
+    disc_number: discNumber,
     mbid_resolved_at: new Date().toISOString(),
     enriched_at: new Date().toISOString(),
   }, { onConflict: 'recording_mbid' })
 
-  // Enqueue dependent jobs if not already queued
-  if (artistCredit?.id) {
+  // ── Artist credits for recording ────────────────────────────────────────────
+  for (let i = 0; i < credits.length; i++) {
+    const credit = credits[i]
+    await db.from('artists').upsert(
+      { artist_mbid: credit.artist.id, artist_name: credit.artist.name },
+      { onConflict: 'artist_mbid', ignoreDuplicates: true }
+    )
+    await db.from('artist_credits').upsert({
+      entity_type: 'recording',
+      entity_mbid: entityId,
+      artist_mbid: credit.artist.id,
+      credited_name: credit.name,
+      join_phrase: credit.joinphrase ?? '',
+      position: i + 1,
+    }, { onConflict: 'entity_type,entity_mbid,artist_mbid,position' })
+  }
+
+  // ── Enqueue dependent jobs ──────────────────────────────────────────────────
+  if (credits[0]?.artist?.id) {
     await db.from('enrichment_jobs').upsert({
-      entity_type: 'artist', entity_id: artistCredit.id,
+      entity_type: 'artist', entity_id: credits[0].artist.id,
       priority: 20, status: 'pending', next_retry_at: new Date().toISOString(),
     }, { onConflict: 'entity_type,entity_id', ignoreDuplicates: true })
   }
@@ -255,29 +286,34 @@ async function processArtist(db: DB, entityId: string, artistName?: string): Pro
 async function processAlbum(db: DB, entityId: string): Promise<void> {
   const { data: existing } = await db
     .from('albums')
-    .select('release_group_mbid, artwork_source, album_name, artist_mbid, release_date')
+    .select('release_group_mbid, artwork_source, mb_title, artist_mbid, release_date, display_name_override')
     .eq('release_group_mbid', entityId)
     .single()
   const manualArtLocked = existing?.artwork_source === 'manual'
+  const manualNameLocked = existing?.display_name_override != null
 
-  // 1. Cover Art Archive (primary — open data, permanent)
+  // ── Fetch MB release-group metadata ────────────────────────────────────────
+  const rg = await fetchReleaseGroup(entityId)
+
+  // ── Artwork ────────────────────────────────────────────────────────────────
   let artworkUrl: string | null = await fetchCAA(entityId)
   let artworkSource: string | null = artworkUrl ? 'cover_art_archive' : null
 
   if (!artworkUrl && !manualArtLocked) {
-    // 2. iTunes fallback — requires album_name + artist info from existing record
-    if (existing?.album_name && existing.album_name !== 'Unknown Album') {
+    const titleForItunes = rg?.title ?? (existing?.mb_title !== 'Unknown Album' ? existing?.mb_title : null)
+    if (titleForItunes) {
       let artistName: string | undefined
-      if (existing.artist_mbid) {
+      const artistMbidForLookup = rg?.['artist-credit']?.[0]?.artist?.id ?? existing?.artist_mbid
+      if (artistMbidForLookup) {
         const { data: artistRow } = await db
           .from('artists')
           .select('artist_name')
-          .eq('artist_mbid', existing.artist_mbid)
+          .eq('artist_mbid', artistMbidForLookup)
           .single()
         artistName = artistRow?.artist_name
       }
       if (artistName) {
-        const itunes = await getItunesAlbumArt(artistName, existing.album_name)
+        const itunes = await getItunesAlbumArt(artistName, titleForItunes)
         if (itunes) {
           artworkUrl = itunes.artworkUrl
           artworkSource = 'itunes'
@@ -298,22 +334,75 @@ async function processAlbum(db: DB, entityId: string): Promise<void> {
     }
   }
 
-  if (!existing) {
-    await db.from('albums').upsert({
-      release_group_mbid: entityId,
-      release_mbid: null,
-      album_name: 'Unknown Album',
-      artist_mbid: null,
-      artwork_url: artworkUrl,
-      artwork_source: artworkSource,
-      enriched_at: new Date().toISOString(),
-    }, { onConflict: 'release_group_mbid' })
-  } else if (artworkUrl && !manualArtLocked) {
-    await db.from('albums')
-      .update({ artwork_url: artworkUrl, artwork_source: artworkSource, enriched_at: new Date().toISOString() })
-      .eq('release_group_mbid', entityId)
+  // ── Build album upsert payload ─────────────────────────────────────────────
+  const albumPayload: Record<string, unknown> = {
+    release_group_mbid: entityId,
+    enriched_at: new Date().toISOString(),
   }
 
+  if (rg && !manualNameLocked) {
+    albumPayload.mb_title = rg.title
+    albumPayload.release_group_type = rg['primary-type'] ?? null
+    albumPayload.secondary_types = rg['secondary-types'] ?? []
+    if (rg['first-release-date']) {
+      const raw = rg['first-release-date']
+      albumPayload.first_release_date = raw.length === 4 ? `${raw}-01-01` : raw.length === 7 ? `${raw}-01` : raw.substring(0, 10)
+    }
+  } else if (!existing) {
+    albumPayload.mb_title = 'Unknown Album'
+  }
+
+  // Always derive artist_mbid from MB credits when MB data is available
+  if (rg?.['artist-credit']?.[0]?.artist?.id) {
+    albumPayload.artist_mbid = rg['artist-credit'][0].artist.id
+  }
+
+  // Always derive spotify_release_name, even when name is manually overridden
+  if (rg) {
+    const { data: spotifyListen } = await db
+      .from('listens')
+      .select('album_name')
+      .eq('release_group_mbid', entityId)
+      .not('spotify_album_id', 'is', null)
+      .limit(1)
+      .maybeSingle()
+    if (spotifyListen?.album_name) {
+      albumPayload.spotify_release_name = spotifyListen.album_name
+    }
+  }
+
+  if (artworkUrl && !manualArtLocked) {
+    albumPayload.artwork_url = artworkUrl
+    albumPayload.artwork_source = artworkSource
+  }
+
+  if (!existing) {
+    albumPayload.release_mbid = null
+    albumPayload.artist_mbid = albumPayload.artist_mbid ?? null
+  }
+
+  await db.from('albums').upsert(albumPayload, { onConflict: 'release_group_mbid' })
+
+  // ── Artist credits for release_group ───────────────────────────────────────
+  if (rg?.['artist-credit'] && rg['artist-credit'].length > 0) {
+    for (let i = 0; i < rg['artist-credit'].length; i++) {
+      const credit = rg['artist-credit'][i]
+      await db.from('artists').upsert(
+        { artist_mbid: credit.artist.id, artist_name: credit.artist.name },
+        { onConflict: 'artist_mbid', ignoreDuplicates: true }
+      )
+      await db.from('artist_credits').upsert({
+        entity_type: 'release_group',
+        entity_mbid: entityId,
+        artist_mbid: credit.artist.id,
+        credited_name: credit.name,
+        join_phrase: credit.joinphrase ?? '',
+        position: i + 1,
+      }, { onConflict: 'entity_type,entity_mbid,artist_mbid,position' })
+    }
+  }
+
+  // ── CAA artwork_sources record ─────────────────────────────────────────────
   if (artworkUrl && !manualArtLocked && artworkSource === 'cover_art_archive') {
     await db.from('artwork_sources').upsert({
       entity_type: 'album',
@@ -325,6 +414,91 @@ async function processAlbum(db: DB, entityId: string): Promise<void> {
       cache_policy: 'permanent',
       verified_at: new Date().toISOString(),
     }, { onConflict: 'entity_type,entity_id,provider' })
+  }
+}
+
+export async function resolveReleases(db: DB, releaseGroupMbid: string): Promise<void> {
+  // Fetch listens for this release group that need resolution
+  const { data: listensToResolve } = await db
+    .from('listens')
+    .select('id, spotify_album_id, release_mbid, attribution_confidence')
+    .eq('release_group_mbid', releaseGroupMbid)
+    .is('release_mbid_specific', null)
+
+  if (!listensToResolve || listensToResolve.length === 0) return
+
+  // Deduplicate: one Spotify resolution per unique spotify_album_id
+  const resolvedSpotify = new Map<string, { releaseMbid: string | null; confidence: 'exact' | 'inferred' | 'unresolved' }>()
+  const noResolution = new Set<string>()
+
+  for (const listen of listensToResolve) {
+    if (listen.spotify_album_id) {
+      if (!resolvedSpotify.has(listen.spotify_album_id)) {
+        const resolution = await resolveSpotifyAlbumId(listen.spotify_album_id)
+        if (resolution) {
+          resolvedSpotify.set(listen.spotify_album_id, {
+            releaseMbid: resolution.releaseMbid,
+            confidence: resolution.confidence,
+          })
+
+          // Upsert releases row
+          if (resolution.releaseMbid) {
+            const release = await fetchRelease(resolution.releaseMbid)
+            await db.from('releases').upsert({
+              release_mbid: resolution.releaseMbid,
+              release_group_mbid: releaseGroupMbid,
+              title: release?.title ?? 'Unknown Release',
+              spotify_album_id: listen.spotify_album_id,
+              release_date: release?.date ? release.date.substring(0, 10) : null,
+              country: release?.country ?? null,
+              total_tracks: release?.['track-count'] ?? null,
+              attribution_confidence: resolution.confidence,
+              enriched_at: new Date().toISOString(),
+            }, { onConflict: 'release_mbid' })
+          }
+        } else {
+          noResolution.add(listen.spotify_album_id)
+        }
+      }
+
+      const resolved = resolvedSpotify.get(listen.spotify_album_id)
+      if (resolved) {
+        await db.from('listens').update({
+          release_mbid_specific: resolved.releaseMbid ?? undefined,
+          attribution_confidence: resolved.confidence,
+        }).eq('id', listen.id)
+      } else if (noResolution.has(listen.spotify_album_id)) {
+        await db.from('listens').update({ attribution_confidence: 'unresolved' }).eq('id', listen.id)
+      }
+
+    } else if (listen.release_mbid) {
+      // Last.fm path: verify the release_mbid belongs to this release_group
+      const release = await fetchRelease(listen.release_mbid)
+      if (release?.['release-group']?.id === releaseGroupMbid) {
+        await db.from('releases').upsert({
+          release_mbid: listen.release_mbid,
+          release_group_mbid: releaseGroupMbid,
+          title: release.title,
+          spotify_album_id: null,
+          release_date: release.date ? release.date.substring(0, 10) : null,
+          country: release.country ?? null,
+          total_tracks: release['track-count'] ?? null,
+          attribution_confidence: 'inferred',
+          enriched_at: new Date().toISOString(),
+        }, { onConflict: 'release_mbid' })
+
+        await db.from('listens').update({
+          release_mbid_specific: listen.release_mbid,
+          attribution_confidence: 'inferred',
+        }).eq('id', listen.id)
+      } else {
+        // Mismatch: release_mbid from Last.fm doesn't belong to this release group
+        console.warn(`[resolveReleases] release_mbid mismatch: listen ${listen.id} has release_mbid ${listen.release_mbid} but expected release_group ${releaseGroupMbid}`)
+        await db.from('listens').update({
+          attribution_confidence: 'unresolved',
+        }).eq('id', listen.id)
+      }
+    }
   }
 }
 

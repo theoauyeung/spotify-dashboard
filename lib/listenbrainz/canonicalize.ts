@@ -61,10 +61,15 @@ export function getCanonicalKey(
   }
 }
 
-function extractSpotifyId(uri?: string): string | null {
+export function extractSpotifyId(uri?: string): string | null {
   if (!uri) return null
+  // Handle spotify:track:ID URI format
   const parts = uri.split(':')
-  return parts.length === 3 && parts[1] === 'track' ? parts[2] : null
+  if (parts.length === 3 && parts[1] === 'track') return parts[2]
+  // Handle https://open.spotify.com/{type}/ID URL format
+  const urlMatch = uri.match(/open\.spotify\.com\/[^/]+\/([A-Za-z0-9]+)/)
+  if (urlMatch) return urlMatch[1]
+  return null
 }
 
 /**
