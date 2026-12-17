@@ -159,8 +159,8 @@ describe('backfill idempotency (extractSpotifyId)', () => {
 })
 
 describe('duration extraction', () => {
-  it('extracts duration_ms from additional_info', () => {
-    const info = { duration_ms: 255984 }
-    expect(info.duration_ms).toBe(255984)
+  it('duration_ms is null when additional_info has no duration', () => {
+    const info: Record<string, unknown> = {}
+    expect((info.duration_ms as number | undefined) ?? null).toBeNull()
   })
 })

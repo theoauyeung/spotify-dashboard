@@ -10,6 +10,8 @@ export interface Database {
       tracks: { Row: Track; Insert: TrackInsert; Update: Partial<TrackInsert> }
       artists: { Row: Artist; Insert: ArtistInsert; Update: Partial<ArtistInsert> }
       albums: { Row: Album; Insert: AlbumInsert; Update: Partial<AlbumInsert> }
+      releases: { Row: Release; Insert: Release; Update: Partial<Release> }
+      artist_credits: { Row: ArtistCredit; Insert: ArtistCredit; Update: Partial<ArtistCredit> }
       sync_log: { Row: SyncLog; Insert: SyncLogInsert; Update: Partial<SyncLogInsert> }
       app_settings: { Row: AppSetting; Insert: AppSetting; Update: Partial<AppSetting> }
       entity_listen_summary: { Row: EntityListenSummary; Insert: EntityListenSummaryInsert; Update: Partial<EntityListenSummaryInsert> }
@@ -34,12 +36,21 @@ export interface Listen {
   release_group_mbid: string | null
   artist_mbid: string | null
   spotify_track_id: string | null
+  spotify_album_id: string | null
+  release_mbid_specific: string | null
+  attribution_confidence: 'exact' | 'inferred' | 'unresolved' | null
+  duration_ms: number | null
   source: string
   raw_data: Json | null
   ingested_at: string
 }
 
-export type ListenInsert = Omit<Listen, 'id' | 'ingested_at'>
+export type ListenInsert = Omit<Listen, 'id' | 'ingested_at' | 'spotify_album_id' | 'release_mbid_specific' | 'attribution_confidence' | 'duration_ms'> & {
+  spotify_album_id?: string | null
+  release_mbid_specific?: string | null
+  attribution_confidence?: 'exact' | 'inferred' | 'unresolved' | null
+  duration_ms?: number | null
+}
 
 export interface Track {
   recording_mbid: string
@@ -51,11 +62,18 @@ export interface Track {
   spotify_track_id: string | null
   artwork_url: string | null
   artwork_source: string | null
+  isrc: string | null
+  track_number: number | null
+  disc_number: number | null
   mbid_resolved_at: string | null
   enriched_at: string | null
 }
 
-export type TrackInsert = Track
+export type TrackInsert = Omit<Track, 'isrc' | 'track_number' | 'disc_number'> & {
+  isrc?: string | null
+  track_number?: number | null
+  disc_number?: number | null
+}
 
 export interface Artist {
   artist_mbid: string
@@ -212,3 +230,27 @@ export interface EraDetectionRun {
 }
 
 export type EraDetectionRunInsert = Omit<EraDetectionRun, 'id' | 'run_at'>
+
+export interface Release {
+  release_mbid: string
+  release_group_mbid: string
+  title: string
+  spotify_album_id: string | null
+  release_date: string | null
+  release_type: string | null
+  country: string | null
+  total_tracks: number | null
+  attribution_confidence: 'exact' | 'inferred' | 'unresolved'
+  enriched_at: string | null
+}
+
+export interface ArtistCredit {
+  id: string
+  entity_type: 'recording' | 'release_group'
+  entity_mbid: string
+  artist_mbid: string
+  credited_name: string
+  join_phrase: string
+  position: number
+  ingested_at: string
+}

@@ -34,9 +34,9 @@ export type MBArtistCredit = {
 export type MBReleaseGroup = {
   id: string
   title: string
-  'primary-type': string
-  'secondary-types': string[]
-  'first-release-date': string
+  'primary-type'?: string
+  'secondary-types'?: string[]
+  'first-release-date'?: string
   'artist-credit': MBArtistCredit[]
 }
 
@@ -60,14 +60,21 @@ export type MBRecording = {
     title: string
     'release-group'?: { id: string }
     'track-count'?: number
-    media?: Array<{ 'track-count': number; tracks?: Array<{ number: string; position: number; 'track-offset'?: number }> }>
+    media?: Array<{
+      'track-count': number
+      tracks?: Array<{
+        number: string
+        position: number
+        recording?: { id: string }
+      }>
+    }>
   }>
 }
 
 export type SpotifyAlbumResolution = {
   releaseMbid: string | null
   releaseGroupMbid: string | null
-  confidence: 'exact' | 'inferred'
+  confidence: 'exact' | 'inferred' | 'unresolved'
 }
 
 export async function fetchReleaseGroup(mbid: string): Promise<MBReleaseGroup | null> {
@@ -89,7 +96,7 @@ export async function fetchRecordingWithCredits(
 ): Promise<{ recording: MBRecording; credits: MBArtistCredit[] } | null> {
   await delay(MB_DELAY_MS)
   const recording = await mbFetch<MBRecording>(
-    `${MB_BASE}/recording/${mbid}?inc=artist-credits+isrcs+releases&fmt=json`
+    `${MB_BASE}/recording/${mbid}?inc=artist-credits+isrcs+releases+media&fmt=json`
   )
   if (!recording) return null
   const credits = recording['artist-credit'] ?? []

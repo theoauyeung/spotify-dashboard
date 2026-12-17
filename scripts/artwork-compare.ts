@@ -10,6 +10,7 @@
 
 import { writeFileSync, readFileSync } from 'fs'
 import { createClient } from '@supabase/supabase-js'
+import { displayAlbumName } from '../lib/display'
 
 // Load .env.local manually (dotenv is not a project dependency)
 try {
@@ -102,7 +103,7 @@ async function main() {
       <div class="album-card${isBroken ? ' broken-card' : ''}">
         ${imgHtml}
         <div class="card-body">
-          <div class="card-title">${escapeHtml(a.display_name_override ?? a.spotify_release_name ?? a.mb_title ?? '')}</div>
+          <div class="card-title">${escapeHtml(displayAlbumName(a))}</div>
           <div class="card-meta">${a.artwork_source ?? 'no source'}</div>
           ${isBroken ? '<div class="broken-badge">broken</div>' : ''}
         </div>

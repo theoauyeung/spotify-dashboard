@@ -119,18 +119,24 @@ async function processRecording(db: DB, entityId: string): Promise<void> {
   const release = recording.releases?.[0]
   const releaseGroup = release?.['release-group']
 
-  // Find track number from the first release's media tracks
+  // Find track position for this specific recording
   let trackNumber: number | null = null
   let discNumber: number | null = null
-  if (release?.media) {
-    for (let d = 0; d < release.media.length; d++) {
-      const track = release.media[d].tracks?.find(t => t.position != null)
-      if (track) {
-        trackNumber = track.position
+  for (let releaseIdx = 0; releaseIdx < (recording.releases ?? []).length; releaseIdx++) {
+    const rel = recording.releases![releaseIdx]
+    if (!rel.media) continue
+    for (let d = 0; d < rel.media.length; d++) {
+      const tracks = rel.media[d].tracks ?? []
+      const matchingTrack = tracks.find(t =>
+        (t as unknown as { recording?: { id: string } }).recording?.id === entityId
+      )
+      if (matchingTrack) {
+        trackNumber = matchingTrack.position
         discNumber = d + 1
         break
       }
     }
+    if (trackNumber !== null) break
   }
 
   const isrc = recording.isrcs?.[0] ?? null
@@ -337,13 +343,13 @@ async function processAlbum(db: DB, entityId: string): Promise<void> {
     if (rg['first-release-date']) {
       albumPayload.first_release_date = rg['first-release-date'].substring(0, 10)
     }
-
-    // Derive artist_mbid from MB credits
-    if (rg['artist-credit']?.[0]?.artist?.id) {
-      albumPayload.artist_mbid = rg['artist-credit'][0].artist.id
-    }
   } else if (!existing) {
     albumPayload.mb_title = 'Unknown Album'
+  }
+
+  // Always derive artist_mbid from MB credits when MB data is available
+  if (rg?.['artist-credit']?.[0]?.artist?.id) {
+    albumPayload.artist_mbid = rg['artist-credit'][0].artist.id
   }
 
   // Always derive spotify_release_name, even when name is manually overridden
@@ -354,7 +360,7 @@ async function processAlbum(db: DB, entityId: string): Promise<void> {
       .eq('release_group_mbid', entityId)
       .not('spotify_album_id', 'is', null)
       .limit(1)
-      .single()
+      .maybeSingle()
     if (spotifyListen?.album_name) {
       albumPayload.spotify_release_name = spotifyListen.album_name
     }
@@ -413,7 +419,8 @@ export async function resolveReleases(db: DB, releaseGroupMbid: string): Promise
   if (!listensToResolve || listensToResolve.length === 0) return
 
   // Deduplicate: one Spotify resolution per unique spotify_album_id
-  const resolvedSpotify = new Map<string, { releaseMbid: string | null; confidence: 'exact' | 'inferred' }>()
+  const resolvedSpotify = new Map<string, { releaseMbid: string | null; confidence: 'exact' | 'inferred' | 'unresolved' }>()
+  const noResolution = new Set<string>()
 
   for (const listen of listensToResolve) {
     if (listen.spotify_album_id) {
@@ -438,8 +445,10 @@ export async function resolveReleases(db: DB, releaseGroupMbid: string): Promise
               total_tracks: release?.['track-count'] ?? null,
               attribution_confidence: resolution.confidence,
               enriched_at: new Date().toISOString(),
-            }, { onConflict: 'release_group_mbid,spotify_album_id' })
+            }, { onConflict: 'release_mbid' })
           }
+        } else {
+          noResolution.add(listen.spotify_album_id)
         }
       }
 
@@ -449,6 +458,8 @@ export async function resolveReleases(db: DB, releaseGroupMbid: string): Promise
           release_mbid_specific: resolved.releaseMbid ?? undefined,
           attribution_confidence: resolved.confidence,
         }).eq('id', listen.id)
+      } else if (noResolution.has(listen.spotify_album_id)) {
+        await db.from('listens').update({ attribution_confidence: 'unresolved' }).eq('id', listen.id)
       }
 
     } else if (listen.release_mbid) {

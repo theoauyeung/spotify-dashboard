@@ -123,7 +123,7 @@ async function main() {
         .eq('release_group_mbid', album.release_group_mbid)
         .not('spotify_album_id', 'is', null)
         .limit(1)
-        .single()
+        .maybeSingle()
       if (spotifyListen?.album_name) {
         payload.spotify_release_name = spotifyListen.album_name
       }
@@ -161,7 +161,8 @@ async function main() {
     .not('spotify_album_id', 'is', null)
     .is('release_mbid_specific', null)
 
-  const seenAlbumIds = new Map<string, { releaseMbid: string | null; releaseGroupMbid: string | null; confidence: 'exact' | 'inferred' }>()
+  const seenAlbumIds = new Map<string, { releaseMbid: string | null; releaseGroupMbid: string | null; confidence: 'exact' | 'inferred' | 'unresolved' }>()
+  const noResolutionIds = new Set<string>()
   let p3Done = 0
 
   for (const listen of listensSpotify ?? []) {
@@ -169,32 +170,37 @@ async function main() {
     if (!seenAlbumIds.has(listen.spotify_album_id)) {
       await delay(DELAY_MS)
       const res = await resolveSpotifyAlbumId(listen.spotify_album_id)
-      seenAlbumIds.set(listen.spotify_album_id, res ?? { releaseMbid: null, releaseGroupMbid: null, confidence: 'inferred' })
-
-      if (res?.releaseMbid) {
-        await delay(DELAY_MS)
-        const release = await fetchRelease(res.releaseMbid)
-        await db.from('releases').upsert({
-          release_mbid: res.releaseMbid,
-          release_group_mbid: listen.release_group_mbid,
-          title: release?.title ?? 'Unknown Release',
-          spotify_album_id: listen.spotify_album_id,
-          release_date: release?.date ? release.date.substring(0, 10) : null,
-          country: release?.country ?? null,
-          total_tracks: release?.['track-count'] ?? null,
-          attribution_confidence: res.confidence,
-          enriched_at: new Date().toISOString(),
-        }, { onConflict: 'release_mbid' })
+      if (res) {
+        seenAlbumIds.set(listen.spotify_album_id, res)
+        if (res.releaseMbid) {
+          await delay(DELAY_MS)
+          const release = await fetchRelease(res.releaseMbid)
+          await db.from('releases').upsert({
+            release_mbid: res.releaseMbid,
+            release_group_mbid: listen.release_group_mbid,
+            title: release?.title ?? 'Unknown Release',
+            spotify_album_id: listen.spotify_album_id,
+            release_date: release?.date ? release.date.substring(0, 10) : null,
+            country: release?.country ?? null,
+            total_tracks: release?.['track-count'] ?? null,
+            attribution_confidence: res.confidence,
+            enriched_at: new Date().toISOString(),
+          }, { onConflict: 'release_mbid' })
+        }
+      } else {
+        noResolutionIds.add(listen.spotify_album_id)
       }
     }
 
-    const resolved = seenAlbumIds.get(listen.spotify_album_id)!
-    if (resolved.releaseMbid) {
+    const resolved = seenAlbumIds.get(listen.spotify_album_id)
+    if (resolved?.releaseMbid) {
       await db.from('listens').update({
         release_mbid_specific: resolved.releaseMbid,
         attribution_confidence: resolved.confidence,
       }).eq('id', listen.id)
       p3Done++
+    } else if (noResolutionIds.has(listen.spotify_album_id)) {
+      await db.from('listens').update({ attribution_confidence: 'unresolved' }).eq('id', listen.id)
     }
   }
   console.log(`  Resolved ${p3Done} listens`)
@@ -217,16 +223,34 @@ async function main() {
 
     let trackNumber: number | null = null
     let discNumber: number | null = null
-    if (recording.releases?.[0]?.media) {
-      const media = recording.releases[0].media
-      for (let d = 0; d < media.length; d++) {
-        const t = media[d].tracks?.find(t => t['track-offset'] != null)
-        if (t) { trackNumber = t.position; discNumber = d + 1; break }
+    for (let releaseIdx = 0; releaseIdx < (recording.releases ?? []).length; releaseIdx++) {
+      const rel = recording.releases![releaseIdx]
+      if (!rel.media) continue
+      for (let d = 0; d < rel.media.length; d++) {
+        const tracks = rel.media[d].tracks ?? []
+        const matchingTrack = tracks.find(t =>
+          (t as unknown as { recording?: { id: string } }).recording?.id === track.recording_mbid
+        )
+        if (matchingTrack) {
+          trackNumber = matchingTrack.position
+          discNumber = d + 1
+          break
+        }
       }
+      if (trackNumber !== null) break
     }
 
     await db.from('tracks').update({ isrc, track_number: trackNumber, disc_number: discNumber })
       .eq('recording_mbid', track.recording_mbid)
+
+    // Phase 4b: Update listens.duration_ms from tracks where listens didn't have it in payload
+    if (recording.length) {
+      const { error: durErr } = await db.from('listens')
+        .update({ duration_ms: recording.length })
+        .eq('recording_mbid', track.recording_mbid)
+        .is('duration_ms', null)
+      if (durErr) console.warn(`  duration_ms update failed for ${track.recording_mbid}: ${durErr.message}`)
+    }
 
     for (let i = 0; i < credits.length; i++) {
       const credit = credits[i]
