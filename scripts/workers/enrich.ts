@@ -318,12 +318,16 @@ async function processAlbum(db: DB, entityId: string): Promise<void> {
       albumPayload.first_release_date = rg['first-release-date'].substring(0, 10)
     }
 
-    // Derive spotify_release_name from listens table (Spotify→LB listens have
-    // album_name = Spotify display title, e.g. "Blonde" vs MB canonical "Blond")
+    // Derive artist_mbid from MB credits
     if (rg['artist-credit']?.[0]?.artist?.id) {
       albumPayload.artist_mbid = rg['artist-credit'][0].artist.id
     }
+  } else if (!existing) {
+    albumPayload.mb_title = 'Unknown Album'
+  }
 
+  // Always derive spotify_release_name, even when name is manually overridden
+  if (rg) {
     const { data: spotifyListen } = await db
       .from('listens')
       .select('album_name')
@@ -334,8 +338,6 @@ async function processAlbum(db: DB, entityId: string): Promise<void> {
     if (spotifyListen?.album_name) {
       albumPayload.spotify_release_name = spotifyListen.album_name
     }
-  } else if (!existing) {
-    albumPayload.mb_title = 'Unknown Album'
   }
 
   if (artworkUrl && !manualArtLocked) {
