@@ -193,11 +193,14 @@ async function main() {
     }
 
     const resolved = seenAlbumIds.get(listen.spotify_album_id)
-    if (resolved?.releaseMbid) {
-      await db.from('listens').update({
-        release_mbid_specific: resolved.releaseMbid,
+    if (resolved) {
+      const updatePayload: Record<string, unknown> = {
         attribution_confidence: resolved.confidence,
-      }).eq('id', listen.id)
+      }
+      if (resolved.releaseMbid) {
+        updatePayload.release_mbid_specific = resolved.releaseMbid
+      }
+      await db.from('listens').update(updatePayload).eq('id', listen.id)
       p3Done++
     } else if (noResolutionIds.has(listen.spotify_album_id)) {
       await db.from('listens').update({ attribution_confidence: 'unresolved' }).eq('id', listen.id)
