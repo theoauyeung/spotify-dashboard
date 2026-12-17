@@ -17,7 +17,7 @@ import { createHash } from 'crypto'
 import { createWorkerClient } from '../../lib/listenbrainz/ingest'
 import { getDeezerArtistPhoto } from '../../lib/enrichment/deezer'
 import { getItunesAlbumArt } from '../../lib/enrichment/itunes'
-import { fetchReleaseGroup, fetchRecordingWithCredits, MBArtistCredit } from '../../lib/enrichment/musicbrainz'
+import { fetchReleaseGroup, fetchRecordingWithCredits } from '../../lib/enrichment/musicbrainz'
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 

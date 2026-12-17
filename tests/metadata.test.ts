@@ -115,7 +115,7 @@ describe('fetchRecordingWithCredits', () => {
         id: 'rec-001',
         title: 'Test Track',
         length: 240000,
-        'isrc-list': ['USRC12345678'],
+        isrcs: ['USRC12345678'],
         'artist-credit': [
           { name: 'Artist One', joinphrase: ' feat. ', artist: { id: 'art-001', name: 'Artist One', 'sort-name': 'One, Artist' } },
           { name: 'Artist Two', joinphrase: '', artist: { id: 'art-002', name: 'Artist Two', 'sort-name': 'Two, Artist' } },
@@ -129,7 +129,7 @@ describe('fetchRecordingWithCredits', () => {
     expect(result!.credits[0].name).toBe('Artist One')
     expect(result!.credits[0].joinphrase).toBe(' feat. ')
     expect(result!.credits[1].joinphrase).toBe('')
-    expect((result!.recording as unknown as Record<string, unknown>)['isrc-list']).toEqual(['USRC12345678'])
+    expect(result!.recording.isrcs).toEqual(['USRC12345678'])
   })
 })
 
