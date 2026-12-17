@@ -18,7 +18,6 @@ try {
 
 import { createWorkerClient } from '../../lib/listenbrainz/ingest'
 import { fetchReleaseGroup, resolveSpotifyAlbumId, fetchRelease, fetchRecordingWithCredits } from '../../lib/enrichment/musicbrainz'
-import { displayAlbumName } from '../../lib/display'
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!
 const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!
@@ -95,7 +94,7 @@ async function main() {
     .select('release_group_mbid, mb_title, display_name_override')
     .order('release_group_mbid')
 
-  let p2Done = 0, p2Skipped = 0, p2Failed = 0
+  let p2Done = 0, p2Failed = 0
   for (const album of albums ?? []) {
     await delay(DELAY_MS)
     const rg = await fetchReleaseGroup(album.release_group_mbid)
@@ -152,11 +151,11 @@ async function main() {
       }
     }
   }
-  console.log(`  Done: ${p2Done}, failed: ${p2Failed}, skipped: ${p2Skipped}`)
+  console.log(`  Done: ${p2Done}, failed: ${p2Failed}`)
 
   // ── Phase 3: Resolve releases ────────────────────────────────────────────────
   console.log('\n── Phase 3: Resolving releases (Spotify album IDs → MB release MBIDs) ──')
-  const { data: listensSpoitfy } = await db
+  const { data: listensSpotify } = await db
     .from('listens')
     .select('id, spotify_album_id, release_group_mbid')
     .not('spotify_album_id', 'is', null)
@@ -165,7 +164,7 @@ async function main() {
   const seenAlbumIds = new Map<string, { releaseMbid: string | null; releaseGroupMbid: string | null; confidence: 'exact' | 'inferred' }>()
   let p3Done = 0
 
-  for (const listen of listensSpoitfy ?? []) {
+  for (const listen of listensSpotify ?? []) {
     if (!listen.spotify_album_id || !listen.release_group_mbid) continue
     if (!seenAlbumIds.has(listen.spotify_album_id)) {
       await delay(DELAY_MS)
