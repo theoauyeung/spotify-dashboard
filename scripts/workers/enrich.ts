@@ -17,7 +17,7 @@ import { createHash } from 'crypto'
 import { createWorkerClient } from '../../lib/listenbrainz/ingest'
 import { getDeezerArtistPhoto } from '../../lib/enrichment/deezer'
 import { getItunesAlbumArt } from '../../lib/enrichment/itunes'
-import { fetchReleaseGroup } from '../../lib/enrichment/musicbrainz'
+import { fetchReleaseGroup, fetchRecordingWithCredits, MBArtistCredit } from '../../lib/enrichment/musicbrainz'
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
@@ -58,18 +58,6 @@ async function fetchJson<T>(url: string, ua = UA): Promise<T | null> {
 }
 
 // ─── MusicBrainz ─────────────────────────────────────────────────────────────
-
-async function fetchRecording(mbid: string) {
-  await delay(MB_DELAY_MS)
-  return fetchJson<{
-    id: string; title: string; length?: number
-    'artist-credit'?: Array<{ artist: { id: string; name: string } }>
-    releases?: Array<{
-      id: string; title: string
-      'release-group'?: { id: string; 'primary-type'?: string; 'first-release-date'?: string }
-    }>
-  }>(`${MB_BASE}/recording/${mbid}?inc=artist-credits+releases+release-groups&fmt=json`)
-}
 
 async function fetchArtistMB(mbid: string) {
   await delay(MB_DELAY_MS)
@@ -124,31 +112,63 @@ async function fetchWikidataPhoto(wikidataId: string): Promise<{ url: string; at
 type DB = ReturnType<typeof createWorkerClient>
 
 async function processRecording(db: DB, entityId: string): Promise<void> {
-  const recording = await fetchRecording(entityId)
-  if (!recording) throw new Error('Recording not found in MusicBrainz')
+  const result = await fetchRecordingWithCredits(entityId)
+  if (!result) throw new Error('Recording not found in MusicBrainz')
 
-  const artistCredit = recording['artist-credit']?.[0]?.artist
+  const { recording, credits } = result
   const release = recording.releases?.[0]
   const releaseGroup = release?.['release-group']
+
+  // Find track number from the first release's media tracks
+  let trackNumber: number | null = null
+  let discNumber: number | null = null
+  if (release?.media) {
+    for (let d = 0; d < release.media.length; d++) {
+      const track = release.media[d].tracks?.find(t => t.position != null)
+      if (track) {
+        trackNumber = track.position
+        discNumber = d + 1
+        break
+      }
+    }
+  }
+
+  const isrc = recording.isrcs?.[0] ?? null
 
   await db.from('tracks').upsert({
     recording_mbid: entityId,
     track_name: recording.title,
     duration_ms: recording.length ?? null,
-    artist_mbid: artistCredit?.id ?? null,
+    artist_mbid: credits[0]?.artist?.id ?? null,
     release_mbid: release?.id ?? null,
     release_group_mbid: releaseGroup?.id ?? null,
     spotify_track_id: null,
     artwork_url: null,
     artwork_source: null,
+    isrc,
+    track_number: trackNumber,
+    disc_number: discNumber,
     mbid_resolved_at: new Date().toISOString(),
     enriched_at: new Date().toISOString(),
   }, { onConflict: 'recording_mbid' })
 
-  // Enqueue dependent jobs if not already queued
-  if (artistCredit?.id) {
+  // ── Artist credits for recording ────────────────────────────────────────────
+  for (let i = 0; i < credits.length; i++) {
+    const credit = credits[i]
+    await db.from('artist_credits').upsert({
+      entity_type: 'recording',
+      entity_mbid: entityId,
+      artist_mbid: credit.artist.id,
+      credited_name: credit.name,
+      join_phrase: credit.joinphrase ?? '',
+      position: i + 1,
+    }, { onConflict: 'entity_type,entity_mbid,artist_mbid,position' })
+  }
+
+  // ── Enqueue dependent jobs ──────────────────────────────────────────────────
+  if (credits[0]?.artist?.id) {
     await db.from('enrichment_jobs').upsert({
-      entity_type: 'artist', entity_id: artistCredit.id,
+      entity_type: 'artist', entity_id: credits[0].artist.id,
       priority: 20, status: 'pending', next_retry_at: new Date().toISOString(),
     }, { onConflict: 'entity_type,entity_id', ignoreDuplicates: true })
   }

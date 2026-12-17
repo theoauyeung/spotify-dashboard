@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import {
   fetchReleaseGroup,
+  fetchRecordingWithCredits,
   resolveSpotifyAlbumId,
 } from '../lib/enrichment/musicbrainz'
 import { displayAlbumName, displayArtistName } from '../lib/display'
@@ -102,6 +103,33 @@ describe('displayAlbumName', () => {
 
   it('Blonde/Blond — spotify title wins over MB canonical', () => {
     expect(displayAlbumName({ mb_title: 'Blond', spotify_release_name: 'Blonde' })).toBe('Blonde')
+  })
+})
+
+describe('fetchRecordingWithCredits', () => {
+  it('returns credits array with correct positions and join phrases', async () => {
+    vi.stubGlobal('fetch', async () => ({
+      status: 200,
+      ok: true,
+      json: async () => ({
+        id: 'rec-001',
+        title: 'Test Track',
+        length: 240000,
+        'isrc-list': ['USRC12345678'],
+        'artist-credit': [
+          { name: 'Artist One', joinphrase: ' feat. ', artist: { id: 'art-001', name: 'Artist One', 'sort-name': 'One, Artist' } },
+          { name: 'Artist Two', joinphrase: '', artist: { id: 'art-002', name: 'Artist Two', 'sort-name': 'Two, Artist' } },
+        ],
+        releases: [],
+      })
+    }))
+    const result = await fetchRecordingWithCredits('rec-001')
+    expect(result).not.toBeNull()
+    expect(result!.credits).toHaveLength(2)
+    expect(result!.credits[0].name).toBe('Artist One')
+    expect(result!.credits[0].joinphrase).toBe(' feat. ')
+    expect(result!.credits[1].joinphrase).toBe('')
+    expect((result!.recording as unknown as Record<string, unknown>)['isrc-list']).toEqual(['USRC12345678'])
   })
 })
 
