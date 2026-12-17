@@ -161,6 +161,10 @@ async function processRecording(db: DB, entityId: string): Promise<void> {
   // ── Artist credits for recording ────────────────────────────────────────────
   for (let i = 0; i < credits.length; i++) {
     const credit = credits[i]
+    await db.from('artists').upsert(
+      { artist_mbid: credit.artist.id, artist_name: credit.artist.name },
+      { onConflict: 'artist_mbid', ignoreDuplicates: true }
+    )
     await db.from('artist_credits').upsert({
       entity_type: 'recording',
       entity_mbid: entityId,
@@ -341,7 +345,8 @@ async function processAlbum(db: DB, entityId: string): Promise<void> {
     albumPayload.release_group_type = rg['primary-type'] ?? null
     albumPayload.secondary_types = rg['secondary-types'] ?? []
     if (rg['first-release-date']) {
-      albumPayload.first_release_date = rg['first-release-date'].substring(0, 10)
+      const raw = rg['first-release-date']
+      albumPayload.first_release_date = raw.length === 4 ? `${raw}-01-01` : raw.length === 7 ? `${raw}-01` : raw.substring(0, 10)
     }
   } else if (!existing) {
     albumPayload.mb_title = 'Unknown Album'
@@ -382,6 +387,10 @@ async function processAlbum(db: DB, entityId: string): Promise<void> {
   if (rg?.['artist-credit'] && rg['artist-credit'].length > 0) {
     for (let i = 0; i < rg['artist-credit'].length; i++) {
       const credit = rg['artist-credit'][i]
+      await db.from('artists').upsert(
+        { artist_mbid: credit.artist.id, artist_name: credit.artist.name },
+        { onConflict: 'artist_mbid', ignoreDuplicates: true }
+      )
       await db.from('artist_credits').upsert({
         entity_type: 'release_group',
         entity_mbid: entityId,

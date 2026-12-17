@@ -110,7 +110,8 @@ async function main() {
       payload.release_group_type = rg['primary-type'] ?? null
       payload.secondary_types = rg['secondary-types'] ?? []
       if (rg['first-release-date']) {
-        payload.first_release_date = rg['first-release-date'].substring(0, 10)
+        const raw = rg['first-release-date']
+        payload.first_release_date = raw.length === 4 ? `${raw}-01-01` : raw.length === 7 ? `${raw}-01` : raw.substring(0, 10)
       }
       if (rg['artist-credit']?.[0]?.artist?.id) {
         payload.artist_mbid = rg['artist-credit'][0].artist.id
@@ -140,7 +141,11 @@ async function main() {
       // Upsert artist_credits for release_group
       for (let i = 0; i < (rg['artist-credit'] ?? []).length; i++) {
         const credit = rg['artist-credit'][i]
-        await db.from('artist_credits').upsert({
+        await db.from('artists').upsert(
+          { artist_mbid: credit.artist.id, artist_name: credit.artist.name },
+          { onConflict: 'artist_mbid', ignoreDuplicates: true }
+        )
+        const { error: acErr } = await db.from('artist_credits').upsert({
           entity_type: 'release_group',
           entity_mbid: album.release_group_mbid,
           artist_mbid: credit.artist.id,
@@ -148,6 +153,7 @@ async function main() {
           join_phrase: credit.joinphrase ?? '',
           position: i + 1,
         }, { onConflict: 'entity_type,entity_mbid,artist_mbid,position' })
+        if (acErr) console.warn(`  artist_credits upsert failed (rg ${album.release_group_mbid}): ${acErr.message}`)
       }
     }
   }
@@ -257,7 +263,11 @@ async function main() {
 
     for (let i = 0; i < credits.length; i++) {
       const credit = credits[i]
-      await db.from('artist_credits').upsert({
+      await db.from('artists').upsert(
+        { artist_mbid: credit.artist.id, artist_name: credit.artist.name },
+        { onConflict: 'artist_mbid', ignoreDuplicates: true }
+      )
+      const { error: acErr } = await db.from('artist_credits').upsert({
         entity_type: 'recording',
         entity_mbid: track.recording_mbid,
         artist_mbid: credit.artist.id,
@@ -265,6 +275,7 @@ async function main() {
         join_phrase: credit.joinphrase ?? '',
         position: i + 1,
       }, { onConflict: 'entity_type,entity_mbid,artist_mbid,position' })
+      if (acErr) console.warn(`  artist_credits upsert failed (rec ${track.recording_mbid}): ${acErr.message}`)
     }
     p4Done++
   }
@@ -293,8 +304,9 @@ async function main() {
   console.log(`\nAttribution: exact=${exact}, inferred=${inferred}, unresolved=${unresolved}`)
   console.log(`Listens with duration_ms: ${withDuration}`)
 
-  const { count: creditsCount } = await db.from('artist_credits').select('*', { count: 'exact', head: true })
-  console.log(`artist_credits rows: ${creditsCount}`)
+  const { count: creditsCount, error: creditsCountErr } = await db.from('artist_credits').select('*', { count: 'exact', head: true })
+  if (creditsCountErr) console.warn(`  artist_credits count error: ${creditsCountErr.message}`)
+  console.log(`artist_credits rows: ${creditsCount ?? 0}`)
 
   if (baselineCount !== finalCount) {
     console.error(`\nERROR: canonical event count changed! ${baselineCount} → ${finalCount}`)
