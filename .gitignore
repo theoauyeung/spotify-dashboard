@@ -63,3 +63,7 @@ listens*.json
 .env.*
 !.env.example
 tsconfig.tsbuildinfo
+
+# Local Claude Code session files (handoff notes, local settings)
+.claude/HANDOFF.md
+.claude/settings.local.json
