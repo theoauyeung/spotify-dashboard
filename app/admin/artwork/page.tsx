@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import Image from 'next/image'
+import { displayAlbumName } from '@/lib/display'
 
 interface Artist {
   artist_mbid: string
@@ -13,7 +14,9 @@ interface Artist {
 
 interface Album {
   release_group_mbid: string
-  album_name: string
+  mb_title: string
+  spotify_release_name: string | null
+  display_name_override: string | null
   artist_mbid: string | null
   artwork_url: string | null
   artwork_source: string | null
@@ -208,15 +211,15 @@ export default function ArtworkReviewPage() {
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 8 }}>
           {filteredAlbums.map(album => (
             <div key={album.release_group_mbid} style={{ background: '#111', borderRadius: 6, padding: 12, display: 'flex', gap: 10, alignItems: 'flex-start' }}>
-              <ImageCell url={album.artwork_url} label={album.album_name} />
+              <ImageCell url={album.artwork_url} label={displayAlbumName(album)} />
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{album.album_name}</div>
+                <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{displayAlbumName(album)}</div>
                 {album.artwork_url ? (
                   <div style={{ fontSize: 11, color: '#1db954' }}>{album.artwork_source}</div>
                 ) : (
                   <div style={{ fontSize: 11, color: '#ff6b6b' }}>No artwork</div>
                 )}
-                <OverrideForm entityType="album" entityId={album.release_group_mbid} name={album.album_name} onSave={() => load(secret)} />
+                <OverrideForm entityType="album" entityId={album.release_group_mbid} name={displayAlbumName(album)} onSave={() => load(secret)} />
               </div>
             </div>
           ))}

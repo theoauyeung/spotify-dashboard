@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
 
   const [artists, albums] = await Promise.all([
     db.from('artists').select('artist_mbid, artist_name, photo_url, photo_source, photo_attribution').order('artist_name'),
-    db.from('albums').select('release_group_mbid, album_name, artist_mbid, artwork_url, artwork_source').order('album_name'),
+    db.from('albums').select('release_group_mbid, mb_title, spotify_release_name, display_name_override, artist_mbid, artwork_url, artwork_source').order('mb_title'),
   ])
 
   return NextResponse.json({ artists: artists.data, albums: albums.data })

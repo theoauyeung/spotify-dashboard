@@ -51,8 +51,8 @@ async function main() {
   // --- Albums ---
   const { data: albums, error: albumErr } = await db
     .from('albums')
-    .select('release_group_mbid, album_name, artist_mbid, artwork_url, artwork_source, image_broken')
-    .order('album_name')
+    .select('release_group_mbid, mb_title, spotify_release_name, display_name_override, artist_mbid, artwork_url, artwork_source, image_broken')
+    .order('mb_title')
 
   if (albumErr) { console.error('Failed to fetch albums:', albumErr.message); process.exit(1) }
 
@@ -102,7 +102,7 @@ async function main() {
       <div class="album-card${isBroken ? ' broken-card' : ''}">
         ${imgHtml}
         <div class="card-body">
-          <div class="card-title">${escapeHtml(a.album_name)}</div>
+          <div class="card-title">${escapeHtml(a.display_name_override ?? a.spotify_release_name ?? a.mb_title ?? '')}</div>
           <div class="card-meta">${a.artwork_source ?? 'no source'}</div>
           ${isBroken ? '<div class="broken-badge">broken</div>' : ''}
         </div>
