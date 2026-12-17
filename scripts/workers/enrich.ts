@@ -17,7 +17,7 @@ import { createHash } from 'crypto'
 import { createWorkerClient } from '../../lib/listenbrainz/ingest'
 import { getDeezerArtistPhoto } from '../../lib/enrichment/deezer'
 import { getItunesAlbumArt } from '../../lib/enrichment/itunes'
-import { fetchReleaseGroup, fetchRecordingWithCredits } from '../../lib/enrichment/musicbrainz'
+import { fetchReleaseGroup, fetchRecordingWithCredits, resolveSpotifyAlbumId, fetchRelease } from '../../lib/enrichment/musicbrainz'
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
@@ -399,6 +399,86 @@ async function processAlbum(db: DB, entityId: string): Promise<void> {
       cache_policy: 'permanent',
       verified_at: new Date().toISOString(),
     }, { onConflict: 'entity_type,entity_id,provider' })
+  }
+}
+
+export async function resolveReleases(db: DB, releaseGroupMbid: string): Promise<void> {
+  // Fetch listens for this release group that need resolution
+  const { data: listensToResolve } = await db
+    .from('listens')
+    .select('id, spotify_album_id, release_mbid, attribution_confidence')
+    .eq('release_group_mbid', releaseGroupMbid)
+    .is('release_mbid_specific', null)
+
+  if (!listensToResolve || listensToResolve.length === 0) return
+
+  // Deduplicate: one Spotify resolution per unique spotify_album_id
+  const resolvedSpotify = new Map<string, { releaseMbid: string | null; confidence: 'exact' | 'inferred' }>()
+
+  for (const listen of listensToResolve) {
+    if (listen.spotify_album_id) {
+      if (!resolvedSpotify.has(listen.spotify_album_id)) {
+        const resolution = await resolveSpotifyAlbumId(listen.spotify_album_id)
+        if (resolution) {
+          resolvedSpotify.set(listen.spotify_album_id, {
+            releaseMbid: resolution.releaseMbid,
+            confidence: resolution.confidence,
+          })
+
+          // Upsert releases row
+          if (resolution.releaseMbid) {
+            const release = await fetchRelease(resolution.releaseMbid)
+            await db.from('releases').upsert({
+              release_mbid: resolution.releaseMbid,
+              release_group_mbid: releaseGroupMbid,
+              title: release?.title ?? 'Unknown Release',
+              spotify_album_id: listen.spotify_album_id,
+              release_date: release?.date ? release.date.substring(0, 10) : null,
+              country: release?.country ?? null,
+              total_tracks: release?.['track-count'] ?? null,
+              attribution_confidence: resolution.confidence,
+              enriched_at: new Date().toISOString(),
+            }, { onConflict: 'release_group_mbid,spotify_album_id' })
+          }
+        }
+      }
+
+      const resolved = resolvedSpotify.get(listen.spotify_album_id)
+      if (resolved) {
+        await db.from('listens').update({
+          release_mbid_specific: resolved.releaseMbid ?? undefined,
+          attribution_confidence: resolved.confidence,
+        }).eq('id', listen.id)
+      }
+
+    } else if (listen.release_mbid) {
+      // Last.fm path: verify the release_mbid belongs to this release_group
+      const release = await fetchRelease(listen.release_mbid)
+      if (release?.['release-group']?.id === releaseGroupMbid) {
+        await db.from('releases').upsert({
+          release_mbid: listen.release_mbid,
+          release_group_mbid: releaseGroupMbid,
+          title: release.title,
+          spotify_album_id: null,
+          release_date: release.date ? release.date.substring(0, 10) : null,
+          country: release.country ?? null,
+          total_tracks: release['track-count'] ?? null,
+          attribution_confidence: 'inferred',
+          enriched_at: new Date().toISOString(),
+        }, { onConflict: 'release_mbid' })
+
+        await db.from('listens').update({
+          release_mbid_specific: listen.release_mbid,
+          attribution_confidence: 'inferred',
+        }).eq('id', listen.id)
+      } else {
+        // Mismatch: release_mbid from Last.fm doesn't belong to this release group
+        console.warn(`[resolveReleases] release_mbid mismatch: listen ${listen.id} has release_mbid ${listen.release_mbid} but expected release_group ${releaseGroupMbid}`)
+        await db.from('listens').update({
+          attribution_confidence: 'unresolved',
+        }).eq('id', listen.id)
+      }
+    }
   }
 }
 
