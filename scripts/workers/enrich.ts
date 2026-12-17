@@ -17,6 +17,7 @@ import { createHash } from 'crypto'
 import { createWorkerClient } from '../../lib/listenbrainz/ingest'
 import { getDeezerArtistPhoto } from '../../lib/enrichment/deezer'
 import { getItunesAlbumArt } from '../../lib/enrichment/itunes'
+import { fetchReleaseGroup } from '../../lib/enrichment/musicbrainz'
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
@@ -255,29 +256,34 @@ async function processArtist(db: DB, entityId: string, artistName?: string): Pro
 async function processAlbum(db: DB, entityId: string): Promise<void> {
   const { data: existing } = await db
     .from('albums')
-    .select('release_group_mbid, artwork_source, album_name, artist_mbid, release_date')
+    .select('release_group_mbid, artwork_source, mb_title, artist_mbid, release_date, display_name_override')
     .eq('release_group_mbid', entityId)
     .single()
   const manualArtLocked = existing?.artwork_source === 'manual'
+  const manualNameLocked = existing?.display_name_override != null
 
-  // 1. Cover Art Archive (primary — open data, permanent)
+  // ── Fetch MB release-group metadata ────────────────────────────────────────
+  const rg = await fetchReleaseGroup(entityId)
+
+  // ── Artwork ────────────────────────────────────────────────────────────────
   let artworkUrl: string | null = await fetchCAA(entityId)
   let artworkSource: string | null = artworkUrl ? 'cover_art_archive' : null
 
   if (!artworkUrl && !manualArtLocked) {
-    // 2. iTunes fallback — requires album_name + artist info from existing record
-    if (existing?.album_name && existing.album_name !== 'Unknown Album') {
+    const titleForItunes = rg?.title ?? (existing?.mb_title !== 'Unknown Album' ? existing?.mb_title : null)
+    if (titleForItunes) {
       let artistName: string | undefined
-      if (existing.artist_mbid) {
+      const artistMbidForLookup = rg?.['artist-credit']?.[0]?.artist?.id ?? existing?.artist_mbid
+      if (artistMbidForLookup) {
         const { data: artistRow } = await db
           .from('artists')
           .select('artist_name')
-          .eq('artist_mbid', existing.artist_mbid)
+          .eq('artist_mbid', artistMbidForLookup)
           .single()
         artistName = artistRow?.artist_name
       }
       if (artistName) {
-        const itunes = await getItunesAlbumArt(artistName, existing.album_name)
+        const itunes = await getItunesAlbumArt(artistName, titleForItunes)
         if (itunes) {
           artworkUrl = itunes.artworkUrl
           artworkSource = 'itunes'
@@ -298,22 +304,68 @@ async function processAlbum(db: DB, entityId: string): Promise<void> {
     }
   }
 
-  if (!existing) {
-    await db.from('albums').upsert({
-      release_group_mbid: entityId,
-      release_mbid: null,
-      album_name: 'Unknown Album',
-      artist_mbid: null,
-      artwork_url: artworkUrl,
-      artwork_source: artworkSource,
-      enriched_at: new Date().toISOString(),
-    }, { onConflict: 'release_group_mbid' })
-  } else if (artworkUrl && !manualArtLocked) {
-    await db.from('albums')
-      .update({ artwork_url: artworkUrl, artwork_source: artworkSource, enriched_at: new Date().toISOString() })
-      .eq('release_group_mbid', entityId)
+  // ── Build album upsert payload ─────────────────────────────────────────────
+  const albumPayload: Record<string, unknown> = {
+    release_group_mbid: entityId,
+    enriched_at: new Date().toISOString(),
   }
 
+  if (rg && !manualNameLocked) {
+    albumPayload.mb_title = rg.title
+    albumPayload.release_group_type = rg['primary-type'] ?? null
+    albumPayload.secondary_types = rg['secondary-types'] ?? []
+    if (rg['first-release-date']) {
+      albumPayload.first_release_date = rg['first-release-date'].substring(0, 10)
+    }
+
+    // Derive spotify_release_name from listens table (Spotify→LB listens have
+    // album_name = Spotify display title, e.g. "Blonde" vs MB canonical "Blond")
+    if (rg['artist-credit']?.[0]?.artist?.id) {
+      albumPayload.artist_mbid = rg['artist-credit'][0].artist.id
+    }
+
+    const { data: spotifyListen } = await db
+      .from('listens')
+      .select('album_name')
+      .eq('release_group_mbid', entityId)
+      .not('spotify_album_id', 'is', null)
+      .limit(1)
+      .single()
+    if (spotifyListen?.album_name) {
+      albumPayload.spotify_release_name = spotifyListen.album_name
+    }
+  } else if (!existing) {
+    albumPayload.mb_title = 'Unknown Album'
+  }
+
+  if (artworkUrl && !manualArtLocked) {
+    albumPayload.artwork_url = artworkUrl
+    albumPayload.artwork_source = artworkSource
+  }
+
+  if (!existing) {
+    albumPayload.release_mbid = null
+    albumPayload.artist_mbid = albumPayload.artist_mbid ?? null
+  }
+
+  await db.from('albums').upsert(albumPayload, { onConflict: 'release_group_mbid' })
+
+  // ── Artist credits for release_group ───────────────────────────────────────
+  if (rg?.['artist-credit'] && rg['artist-credit'].length > 0) {
+    for (let i = 0; i < rg['artist-credit'].length; i++) {
+      const credit = rg['artist-credit'][i]
+      await db.from('artist_credits').upsert({
+        entity_type: 'release_group',
+        entity_mbid: entityId,
+        artist_mbid: credit.artist.id,
+        credited_name: credit.name,
+        join_phrase: credit.joinphrase ?? '',
+        position: i + 1,
+      }, { onConflict: 'entity_type,entity_mbid,artist_mbid,position' })
+    }
+  }
+
+  // ── CAA artwork_sources record ─────────────────────────────────────────────
   if (artworkUrl && !manualArtLocked && artworkSource === 'cover_art_archive') {
     await db.from('artwork_sources').upsert({
       entity_type: 'album',
