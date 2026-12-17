@@ -1,0 +1,133 @@
+const MB_BASE = 'https://musicbrainz.org/ws/2'
+const UA = 'TayMusicDB/0.1 (theoauyeung@gmail.com)'
+const MB_DELAY_MS = 1150
+
+function delay(ms: number) { return new Promise(r => setTimeout(r, ms)) }
+
+async function mbFetch<T>(url: string): Promise<T | null> {
+  for (let attempt = 0; attempt <= 3; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': UA, 'Accept': 'application/json' },
+      })
+      if (res.status === 404) return null
+      if (res.status === 503 || res.status === 429) {
+        await delay(MB_DELAY_MS * Math.pow(2, attempt + 1))
+        continue
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${url}`)
+      return await res.json() as T
+    } catch (err) {
+      if (attempt >= 3) return null
+      await delay(MB_DELAY_MS * Math.pow(2, attempt))
+    }
+  }
+  return null
+}
+
+export type MBArtistCredit = {
+  name: string
+  joinphrase: string
+  artist: { id: string; name: string; 'sort-name': string }
+}
+
+export type MBReleaseGroup = {
+  id: string
+  title: string
+  'primary-type': string
+  'secondary-types': string[]
+  'first-release-date': string
+  'artist-credit': MBArtistCredit[]
+}
+
+export type MBRelease = {
+  id: string
+  title: string
+  date: string
+  country: string
+  'track-count': number
+  'release-group': { id: string }
+}
+
+export type MBRecording = {
+  id: string
+  title: string
+  length?: number
+  'isrc-list'?: string[]
+  'artist-credit'?: MBArtistCredit[]
+  releases?: Array<{
+    id: string
+    title: string
+    'release-group'?: { id: string }
+    'track-count'?: number
+    media?: Array<{ 'track-count': number; tracks?: Array<{ number: string; position: number; 'track-offset'?: number }> }>
+  }>
+}
+
+export type SpotifyAlbumResolution = {
+  releaseMbid: string | null
+  releaseGroupMbid: string | null
+  confidence: 'exact' | 'inferred'
+}
+
+export async function fetchReleaseGroup(mbid: string): Promise<MBReleaseGroup | null> {
+  await delay(MB_DELAY_MS)
+  return mbFetch<MBReleaseGroup>(
+    `${MB_BASE}/release-group/${mbid}?inc=artist-credits&fmt=json`
+  )
+}
+
+export async function fetchRelease(mbid: string): Promise<MBRelease | null> {
+  await delay(MB_DELAY_MS)
+  return mbFetch<MBRelease>(
+    `${MB_BASE}/release/${mbid}?fmt=json`
+  )
+}
+
+export async function fetchRecordingWithCredits(
+  mbid: string
+): Promise<{ recording: MBRecording; credits: MBArtistCredit[] } | null> {
+  await delay(MB_DELAY_MS)
+  const recording = await mbFetch<MBRecording>(
+    `${MB_BASE}/recording/${mbid}?inc=artist-credits+isrcs+releases&fmt=json`
+  )
+  if (!recording) return null
+  const credits = recording['artist-credit'] ?? []
+  return { recording, credits }
+}
+
+export async function resolveSpotifyAlbumId(
+  spotifyAlbumId: string
+): Promise<SpotifyAlbumResolution | null> {
+  await delay(MB_DELAY_MS)
+  const url = `https://open.spotify.com/album/${spotifyAlbumId}`
+  const data = await mbFetch<{
+    relations?: Array<{
+      'target-type': string
+      release?: { id: string; 'release-group'?: { id: string } }
+      'release-group'?: { id: string }
+    }>
+  }>(`${MB_BASE}/url?resource=${encodeURIComponent(url)}&inc=release-rels+release-group-rels&fmt=json`)
+
+  if (!data || !data.relations) return null
+
+  const releaseRel = data.relations.find(r => r['target-type'] === 'release' && r.release)
+  if (releaseRel?.release) {
+    return {
+      releaseMbid: releaseRel.release.id,
+      releaseGroupMbid: releaseRel.release['release-group']?.id ?? null,
+      confidence: 'exact',
+    }
+  }
+
+  const rgRel = data.relations.find(r => r['target-type'] === 'release_group' && r['release-group'])
+  if (rgRel?.['release-group']) {
+    return {
+      releaseMbid: null,
+      releaseGroupMbid: rgRel['release-group'].id,
+      confidence: 'inferred',
+    }
+  }
+
+  return null
+}
