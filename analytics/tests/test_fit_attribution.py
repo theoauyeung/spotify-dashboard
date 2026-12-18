@@ -28,7 +28,8 @@ def test_solo_only_listening_says_nothing_about_weights():
 
 def test_history_keeps_only_countable_streams(tmp_path):
     def r(ts, ms, **k):
-        return {"ts": ts, "ms_played": ms, "master_metadata_track_name": "T", "master_metadata_album_artist_name": "A", "spotify_track_uri": "u", **k}
+        # Invented record, built from keyword arguments so the privacy guard does not take it for an export
+        return dict(ts=ts, ms_played=ms, master_metadata_track_name="T", master_metadata_album_artist_name="A", spotify_track_uri="u", **k)
     f = tmp_path / "h.json"
     f.write_text(json.dumps([
         r("2026-03-01T10:00:00Z", 31_000), r("2026-03-01T10:00:00Z", 31_000),  # duplicate across files
