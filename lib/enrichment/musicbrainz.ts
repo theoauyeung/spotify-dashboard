@@ -1,3 +1,5 @@
+import type { SearchRecording } from './history-match'
+
 const MB_BASE = 'https://musicbrainz.org/ws/2'
 const UA = 'TayMusicDB/0.1 (theoauyeung@gmail.com)'
 const MB_DELAY_MS = 1150
@@ -101,6 +103,15 @@ export async function fetchRecordingWithCredits(
   if (!recording) return null
   const credits = recording['artist-credit'] ?? []
   return { recording, credits }
+}
+
+/** Recording search. Null when the service did not answer; an empty list when nothing matched. */
+export async function searchRecordings(query: string): Promise<SearchRecording[] | null> {
+  await delay(MB_DELAY_MS)
+  const data = await mbFetch<{ recordings?: SearchRecording[] }>(
+    `${MB_BASE}/recording?query=${encodeURIComponent(query)}&limit=50&fmt=json`
+  )
+  return data ? data.recordings ?? [] : null
 }
 
 export async function resolveSpotifyAlbumId(

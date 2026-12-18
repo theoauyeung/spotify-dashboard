@@ -6,24 +6,20 @@
  * differently. Counting by recording ID or by raw strings splits such a song.
  * Plays are joined on lead artist + title instead. Two plays matched to
  * different recordings stay apart: those may be different versions.
+ * Imported Spotify history is matched to recordings by title search, which is
+ * weaker evidence, so there the song decides and not the recording.
  * Albums missing a release group are joined the same way.
  */
 import { normName, type AttributionListen, type CreditRow } from './attribution'
+import { songTitle } from './song-title'
 
 export interface IdentityListen extends AttributionListen {
   album_name?: string | null
   release_group_mbid?: string | null
+  source?: string
 }
 
 export interface Identity { recordingBySong: Map<string, string>; groupByAlbum: Map<string, string> }
-
-/** Title without its guest list; version notes ("Live at …", "2006 Remaster") are kept. */
-export function songTitle(title: string): string {
-  const bare = title
-    .replace(/\s*[([]\s*(?:feat\.?|ft\.?|featuring)\s[^)\]]*[)\]]/gi, '')
-    .replace(/\s(?:feat\.?|ft\.?|featuring)\s.+$/i, '')
-  return normName(bare) || normName(title)
-}
 
 function leads(credits: CreditRow[]): Map<string, string> {
   const out = new Map<string, string>()
@@ -66,7 +62,7 @@ export function identifyListens<T extends IdentityListen>(
     const song = `${a}|${songTitle(l.track_name)}`
     return {
       ...l,
-      song_key: l.recording_mbid ?? identity.recordingBySong.get(song) ?? song,
+      song_key: (l.source === 'spotify_history' ? null : l.recording_mbid) ?? identity.recordingBySong.get(song) ?? song,
       release_group_mbid: l.release_group_mbid ?? (l.album_name ? identity.groupByAlbum.get(`${a}|${normName(l.album_name)}`) : null) ?? null,
     }
   })

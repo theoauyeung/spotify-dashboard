@@ -17,6 +17,9 @@ estimate in `lib/analytics/listening-time.ts`.
    than the time since the previous play ended, so each play is capped at that
    gap. A track skipped after 20 seconds counts 20 seconds, not its full length.
    The listen just before the period is loaded so the first play is capped too.
+   Plays from an imported Spotify history are the exception: Spotify records how
+   long each one really ran, and that time is used, also for plays ListenBrainz had
+   already logged.
 3. **No other adjustment.** Pauses are not detected (a paused-then-finished play
    counts at most its track length), and a play with no following play is never
    cut.
@@ -43,6 +46,11 @@ and how many plays were cut short.
 - **One song, one entry.** Plays are grouped by lead artist and title, because
   ListenBrainz matches only some plays of a song to a recording and sources spell
   the artists differently. Live versions and remasters stay separate.
+- **Imported Spotify history** adds only plays that are not already here: a play
+  matches when the track is the same and it was logged within 10 seconds of the
+  stream's end or start. Streams under 30 seconds, podcasts and private sessions are
+  left out. If most known plays are missing from the file for the same dates, the
+  import stops. Guests are looked up in MusicBrainz afterwards, over several days.
 - **The artist count** is artists heard as a main artist. Those met only as guests are
   counted separately.
 - **Stored data is untouched.** Roles and weights are worked out when statistics are

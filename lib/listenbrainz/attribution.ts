@@ -51,6 +51,9 @@ export function mergeListenAttribution(
     attribution_confidence: RANK[incoming.attribution_confidence] >= RANK[storedConf] ? incoming.attribution_confidence : storedConf,
     spotify_album_id: incoming.spotify_album_id ?? stored.spotify_album_id,
     release_mbid: incoming.release_mbid ?? stored.release_mbid,
-    duration_ms: incoming.duration_ms ?? stored.duration_ms,
+    // The shorter one: a submission carries the track length, while a play matched
+    // to Spotify history holds the time it really ran.
+    duration_ms: incoming.duration_ms != null && stored.duration_ms != null
+      ? Math.min(incoming.duration_ms, stored.duration_ms) : incoming.duration_ms ?? stored.duration_ms,
   }
 }

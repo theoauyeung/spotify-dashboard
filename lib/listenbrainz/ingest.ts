@@ -11,6 +11,8 @@
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { normalizeEntry, groupByCanonical, extractEnrichmentTargets, isSameUnmatchedEvent, playKey } from './canonicalize'
+import { fetchAll } from '@/lib/analytics/fetch-all'
+import { matchStreams, type StoredPlay } from '@/lib/spotify/history'
 import { mergeListenAttribution, type StoredAttribution } from './attribution'
 import { extractArtistCredits } from './normalize'
 import type { LBListen } from './types'
@@ -155,6 +157,29 @@ export async function ingestBatch(
       } else {
         absorbed.set(rep.canonicalKey.key, match.id)
       }
+    }
+  }
+
+  // A late submission may be a play the Spotify history import already added.
+  if (representatives.length > 0) {
+    const times = representatives.map(r => r.listenedAt.getTime())
+    const history = await fetchAll<{ id: string; listened_at: string; track_name: string; spotify_track_id: string | null; duration_ms: number | null }>(() => db.from('listens')
+      .select('id, listened_at, track_name, spotify_track_id, duration_ms')
+      .eq('source', 'spotify_history')
+      .gte('listened_at', new Date(Math.min(...times) - 60_000).toISOString())
+      .lte('listened_at', new Date(Math.max(...times) + 3_600_000).toISOString())
+      .order('listened_at').order('id'))
+    if (history.length > 0) {
+      const open = representatives.filter(r => !upgradedIds.has(r.canonicalKey.key) && !absorbed.has(r.canonicalKey.key))
+      const known = new Set<string>()
+      for (let i = 0; i < open.length; i += 100) {
+        const { data } = await db.from('listens').select('canonical_key').in('canonical_key', open.slice(i, i + 100).map(r => r.canonicalKey.key))
+        for (const k of data ?? []) known.add(k.canonical_key)
+      }
+      const fresh = open.filter(r => !known.has(r.canonicalKey.key))
+      const plays: StoredPlay[] = fresh.map(r => ({ id: r.canonicalKey.key, listened_at: r.listenedAt.toISOString(), track_name: r.trackName, spotify_track_id: r.spotifyTrackId }))
+      const streams = history.map(h => ({ ts: h.listened_at, ms: h.duration_ms ?? 0, track: h.track_name, trackId: h.spotify_track_id }))
+      for (const [i, p] of matchStreams(streams, plays)) absorbed.set(p.id, history[i].id)
     }
   }
 

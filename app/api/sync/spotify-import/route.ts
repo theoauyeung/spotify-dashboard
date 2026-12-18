@@ -1,45 +1,31 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { revalidatePath } from 'next/cache'
 import { denyUnlessAdmin } from '@/lib/auth'
-import { createServerClient } from '@/lib/supabase/server'
-import { importSpotifyHistory } from '@/lib/spotify/import'
+import { finishImport, importBatch, ImportRefused, parseBatch } from '@/lib/spotify/import'
 
+export const maxDuration = 300
+
+/**
+ * Spotify history, sent by the browser in batches:
+ *   { streams: HistoryStream[] }   adds one batch
+ *   { finish: true, added: n }     after the last one
+ * Every step can be repeated safely, so a broken import is simply run again.
+ */
 export async function POST(req: NextRequest) {
   const denied = denyUnlessAdmin(req)
   if (denied) return denied
 
-  const db = createServerClient()
-  const formData = await req.formData()
-  const files = formData.getAll('files') as File[]
-
-  if (!files.length) {
-    return NextResponse.json({ error: 'No files provided' }, { status: 400 })
+  const body = await req.json().catch(() => null)
+  try {
+    if (body?.finish === true) {
+      await finishImport(Number.isInteger(body.added) ? body.added : 0)
+      revalidatePath('/', 'layout')
+      return NextResponse.json({ ok: true })
+    }
+    return NextResponse.json(await importBatch(parseBatch(body?.streams)))
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    if (!(err instanceof ImportRefused)) console.error('Spotify import:', message)
+    return NextResponse.json({ error: message }, { status: err instanceof ImportRefused ? 422 : 500 })
   }
-
-  // Only accept Streaming_History_Audio_* JSON files
-  const jsonFiles = await Promise.all(
-    files
-      .filter(f => f.name.startsWith('Streaming_History_Audio_') && f.name.endsWith('.json'))
-      .map(async f => ({ name: f.name, content: await f.text() }))
-  )
-
-  if (!jsonFiles.length) {
-    return NextResponse.json({ error: 'No valid Streaming_History_Audio_*.json files found' }, { status: 400 })
-  }
-
-  const { data: logEntry } = await db
-    .from('sync_log')
-    .insert({ sync_type: 'spotify_import', status: 'running' })
-    .select()
-    .single()
-
-  const result = await importSpotifyHistory(jsonFiles)
-
-  await db.from('sync_log').update({
-    status: result.error ? 'failed' : 'completed',
-    completed_at: new Date().toISOString(),
-    listens_imported: result.imported,
-    error_message: result.error,
-  }).eq('id', logEntry?.id)
-
-  return NextResponse.json(result)
 }

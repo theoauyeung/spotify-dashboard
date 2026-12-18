@@ -93,14 +93,18 @@ list repeats what the months say. Both make intervals too narrow.
 | 1 | Spotify **Extended streaming history** covering 1 Jan – 15 Nov 2026 | Wrapped's window. The archive started on 14 Dec, so it has no overlap at all |
 | 2 | **Wrapped top artists**, all that Receipts lists (reported as up to 20) | The overall ranking |
 | 3 | **Receipts month by month** for top artists | Most of the information |
-| 4 | **Artist list of every track** in the history | The export names only the *album* artist, so guests are invisible without a lookup by `spotify_track_uri` |
+| 4 | **Artist list of every track** in the history | The export names only the *album* artist, so guests are invisible without a lookup |
 
 Save 2 and 3 now, as screenshots or typed into `wrapped.json` (format in the
 script): Wrapped is seasonal. If Receipts shows a figure per artist as well as a
 rank, record it. Figures would settle this far faster than orderings.
 
-Item 4 is the remaining build step. The script refuses to fit until track credits
-are known for 95% of streams and lists the most-played ones missing.
+Item 4 is filled after the history is imported: the daily pipeline looks each track
+up in MusicBrainz, most-played first (about 2,500 tracks a day). Spotify's own API
+would be more exact, but its terms do not allow keeping the data. The script
+refuses to fit until credits are known for 95% of streams. MusicBrainz sometimes
+names session players that Spotify does not; the title's "(feat. …)" list removes
+them when there is one, and the rest adds to the mismatch.
 
 **All of this stays outside the repository, which is public.**
 

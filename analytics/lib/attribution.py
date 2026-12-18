@@ -91,12 +91,15 @@ def _title_feature(title: str) -> str | None:
     return (m.group(1) or m.group(2)).strip() if m else None
 
 
+def _feature_parts(text: str | None) -> list[str]:
+    return [p for p in re.split(r"\s*(?:,|&|\band\b)\s*", text or "", flags=re.I) if p]
+
+
 def _named_in_feature(text: str | None, name: str) -> bool:
     if not text:
         return False
     n = norm_name(name)
-    parts = [p for p in re.split(r"\s*(?:,|&|\band\b)\s*", text, flags=re.I) if p]
-    if any(norm_name(p) == n or _same_by_words(p, name) for p in parts):
+    if any(norm_name(p) == n or _same_by_words(p, name) for p in _feature_parts(text)):
         return True
     return len(n) >= 6 and n in norm_name(text)
 
@@ -129,6 +132,12 @@ def resolve_roles(e: Evidence) -> list[Role]:
             out.append(Role(name, "featured" if i > 0 and (after or _named_in_feature(feature, name)) else "primary", mbid))
             after = after or bool(join and _FEATURE.search(join))
         if not sp:
+            # The title's guest list is Spotify's own; used only when every guest in it was found.
+            guests = _feature_parts(feature)
+            if guests and all(any(_same_exact(p, c.name) or _same_by_words(p, c.name) for c in out[1:]) for p in guests):
+                for c in out:
+                    if c.role == "featured" and not _named_in_feature(feature, c.name):
+                        c.role = "contributor"
             return out
         matched: dict[int, int] = {}
         used: set[int] = set()

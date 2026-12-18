@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { buildIdentity, identifyListens, songTitle, type IdentityListen } from '@/lib/analytics/identity'
+import { buildIdentity, identifyListens, type IdentityListen } from '@/lib/analytics/identity'
+import { songTitle } from '@/lib/analytics/song-title'
 import type { CreditRow } from '@/lib/analytics/attribution'
 
 const listen = (id: string, track_name: string, artist_name: string, extra: Partial<IdentityListen> = {}): IdentityListen =>
@@ -26,6 +27,12 @@ describe('song identity', () => {
   it('keeps different artists and different recordings apart', () => {
     expect(new Set(keys([listen('a', 'Wings', 'Lead'), listen('b', 'Wings', 'Other')], [by('a', 'L'), by('b', 'O')])).size).toBe(2)
     expect(keys([listen('a', 'Wings', 'Lead', { recording_mbid: 'r1' }), listen('b', 'Wings', 'Lead', { recording_mbid: 'r2' })], [by('a', 'L'), by('b', 'L')])).toEqual(['r1', 'r2'])
+  })
+  it('a history play joins the archive’s recording, not its own searched one', () => {
+    const known = [listen('a', 'Wings', 'Lead', { recording_mbid: 'r1' })]
+    const identity = buildIdentity(known, [by('a', 'L')])
+    const [h] = identifyListens([listen('h', 'Wings', 'Lead', { recording_mbid: 'r9', source: 'spotify_history' })], [by('h', 'L')], identity)
+    expect(h.song_key).toBe('r1')
   })
   it('fills a missing release group only from the same artist’s album', () => {
     const ls = [listen('a', 'X', 'Lead', { release_group_mbid: 'g' }), listen('b', 'Y', 'Lead'), listen('c', 'Z', 'Other')]

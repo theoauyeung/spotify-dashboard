@@ -6,6 +6,8 @@ import Link from 'next/link'
 import { Artwork } from '../components/Artwork'
 import { ListeningCalendar } from '../components/ListeningCalendar'
 import type { StatsResponse, TopArtist, TopAlbum, TopTrack } from '@/lib/analytics/types'
+import { isHistoryFile, toBatches } from '@/lib/spotify/history'
+import type { ImportBatchResult, SpotifyHistoryRecord } from '@/lib/spotify/types'
 import { displayTitle, fullTitleHint } from '@/lib/display/titles'
 
 // The approved editorial design ("The Monthly Edit" mockup, 2026-12-17).
@@ -291,7 +293,7 @@ export default function DashboardPage() {
   }
 
   /** POST with the remembered admin password; a refusal opens the password field. */
-  const adminPost = async (url: string, action: 'sync' | 'import', body?: FormData): Promise<Response | null> => {
+  const adminPost = async (url: string, action: 'sync' | 'import', body?: string): Promise<Response | null> => {
     const res = await fetch(url, { method: 'POST', body, headers: { 'x-admin-secret': localStorage.getItem(ADMIN_KEY) ?? '' } })
     if (res.status !== 401) { setLocked(null); return res }
     setSyncMsg(localStorage.getItem(ADMIN_KEY) ? 'That password was not accepted' : null)
@@ -324,21 +326,41 @@ export default function DashboardPage() {
     }
   }
 
+  // The files are read here and sent in small batches; see lib/spotify/history.ts.
   const importSpotify = async () => {
     if (!spotifyFiles?.length) return
     setImporting(true)
-    const form = new FormData()
-    for (const f of Array.from(spotifyFiles)) form.append('files', f)
+    setSyncMsg(null)
     try {
-      const res = await adminPost('/api/sync/spotify-import', 'import', form)
-      if (!res) return // keep the chosen files for the retry
-      const data = await res.json()
-      setSyncMsg(res.ok ? `Imported ${data.imported ?? 0} listens` : (data.error ?? 'Import failed'))
-      if (res.ok) fetchStats(period, offset)
+      const files = Array.from(spotifyFiles).filter(f => isHistoryFile(f.name))
+      if (files.length === 0) { setSyncMsg('Choose the Streaming_History_Audio_….json files from Spotify’s export'); return }
+      const records: SpotifyHistoryRecord[] = []
+      for (const f of files) {
+        const part = JSON.parse(await f.text())
+        for (const rec of part) records.push(rec)
+      }
+      const { batches, total } = toBatches(records)
+      const send = async (body: unknown) => {
+        const res = await adminPost('/api/sync/spotify-import', 'import', JSON.stringify(body))
+        if (!res) return null // password needed; the files stay chosen for the retry
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.error ?? `Import failed (${res.status})`)
+        return data
+      }
+      let added = 0, matched = 0, sent = 0
+      for (const streams of batches) {
+        const r: ImportBatchResult | null = await send({ streams })
+        if (!r) return
+        added += r.added; matched += r.matched; sent += r.received
+        setSyncMsg(`Importing… ${Math.round(sent / total * 100)}%`)
+      }
+      if (!(await send({ finish: true, added }))) return
+      setSyncMsg(`Added ${plural(added, 'play')}; ${matched.toLocaleString()} were already here`)
       setSpotifyFiles(null)
       if (fileInputRef.current) fileInputRef.current.value = ''
-    } catch {
-      setSyncMsg('Import failed')
+      fetchStats(period, offset)
+    } catch (err) {
+      setSyncMsg(`${err instanceof Error ? err.message : 'Import failed'} It is safe to run it again.`)
     } finally {
       setImporting(false)
     }

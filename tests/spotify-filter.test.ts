@@ -1,76 +1,77 @@
 import { describe, it, expect } from 'vitest'
-import type { SpotifyHistoryRecord } from '../lib/spotify/types'
+import { historyKey, isHistoryFile, matchStreams, slimRecord, toBatches, type StoredPlay } from '@/lib/spotify/history'
+import { historyRow, ImportRefused, linesUp, parseBatch } from '@/lib/spotify/import'
+import type { SpotifyHistoryRecord } from '@/lib/spotify/types'
 
-// Reproduce the filtering logic from importSpotifyHistory without DB calls
-function shouldIncludeRecord(record: SpotifyHistoryRecord, minMsPlayed: number): boolean {
-  if (record.episode_name || record.episode_show_name) return false
-  if (!record.master_metadata_track_name || !record.master_metadata_album_artist_name) return false
-  if ((record.ms_played ?? 0) < minMsPlayed) return false
-  return true
-}
+const record = (over: Partial<SpotifyHistoryRecord> = {}): SpotifyHistoryRecord => ({
+  ts: '2026-12-15T20:00:00Z', ms_played: 200_000,
+  master_metadata_track_name: 'Wings', master_metadata_album_artist_name: 'Lead', master_metadata_album_album_name: 'Album',
+  spotify_track_uri: 'spotify:track:abc123', reason_start: null, reason_end: null, skipped: null,
+  episode_name: null, episode_show_name: null, ...over,
+})
+const play = (id: string, listened_at: string, track_name = 'Wings', spotify_track_id: string | null = null): StoredPlay => ({ id, listened_at, track_name, spotify_track_id })
+const stream = (ts: string, ms = 200_000, track = 'Wings', trackId: string | null = null) => ({ ts, ms, track, trackId })
 
-function makeRecord(overrides: Partial<SpotifyHistoryRecord> = {}): SpotifyHistoryRecord {
-  return {
-    ts: '2026-12-14T16:00:00Z',
-    ms_played: 30000,
-    master_metadata_track_name: 'Test Track',
-    master_metadata_album_artist_name: 'Test Artist',
-    master_metadata_album_album_name: 'Test Album',
-    spotify_track_uri: 'spotify:track:abc123',
-    reason_start: null,
-    reason_end: null,
-    skipped: null,
-    episode_name: null,
-    episode_show_name: null,
-    ...overrides,
-  }
-}
-
-describe('Spotify import filtering', () => {
-  it('includes valid music records', () => {
-    expect(shouldIncludeRecord(makeRecord(), 1000)).toBe(true)
+describe('reading the export in the browser', () => {
+  it('keeps music and drops podcasts, private sessions and broken rows', () => {
+    expect(slimRecord(record())).not.toBeNull()
+    for (const bad of [{ episode_name: 'E' }, { episode_show_name: 'S' }, { incognito_mode: true }, { master_metadata_track_name: null }, { master_metadata_album_artist_name: null }, { ms_played: 0 }, { ts: 'x' }]) {
+      expect(slimRecord(record(bad))).toBeNull()
+    }
   })
-
-  it('excludes podcast episodes by episode_name', () => {
-    expect(shouldIncludeRecord(makeRecord({ episode_name: 'Episode 1' }), 1000)).toBe(false)
+  it('sends no IP address, country or device', () => {
+    const extra = { ...record(), ip_addr: '1.2.3.4', conn_country: 'US', platform: 'ios' }
+    expect(JSON.stringify(slimRecord(extra))).not.toMatch(/1\.2\.3\.4|US|ios/)
   })
-
-  it('excludes podcast episodes by episode_show_name', () => {
-    expect(shouldIncludeRecord(makeRecord({ episode_show_name: 'The Show' }), 1000)).toBe(false)
+  it('recognises only the audio files', () => {
+    expect(isHistoryFile('Streaming_History_Audio_2024-2025_3.json')).toBe(true)
+    expect(isHistoryFile('Streaming_History_Video_2024.json')).toBe(false)
   })
-
-  it('excludes records with missing track name', () => {
-    expect(shouldIncludeRecord(makeRecord({ master_metadata_track_name: null as any }), 1000)).toBe(false)
-  })
-
-  it('excludes records with missing artist name', () => {
-    expect(shouldIncludeRecord(makeRecord({ master_metadata_album_artist_name: null as any }), 1000)).toBe(false)
-  })
-
-  it('excludes records below min_ms_played threshold', () => {
-    expect(shouldIncludeRecord(makeRecord({ ms_played: 999 }), 1000)).toBe(false)
-    expect(shouldIncludeRecord(makeRecord({ ms_played: 1000 }), 1000)).toBe(true)
-  })
-
-  it('excludes records with zero ms_played', () => {
-    expect(shouldIncludeRecord(makeRecord({ ms_played: 0 }), 1000)).toBe(false)
+  it('sorts, removes overlaps between files and cuts batches', () => {
+    const { batches, total, left } = toBatches([record({ ts: '2026-12-15T21:00:00Z' }), record(), record(), record({ episode_name: 'E' })], 1)
+    expect([batches.length, total, left]).toEqual([2, 2, 2])
+    expect(batches[0][0].ts).toBe('2026-12-15T20:00:00Z')
   })
 })
 
-describe('Spotify file name filtering', () => {
-  // Only Streaming_History_Audio_*.json files should be imported
-  const validPattern = /^Streaming_History_Audio_.*\.json$/
-
-  it('accepts valid Streaming_History_Audio files', () => {
-    expect(validPattern.test('Streaming_History_Audio_2023.json')).toBe(true)
-    expect(validPattern.test('Streaming_History_Audio_2023-2024.json')).toBe(true)
-    expect(validPattern.test('Streaming_History_Audio_0.json')).toBe(true)
+describe('matching with plays already stored', () => {
+  it('matches a play logged at the end or at the start of the stream', () => {
+    const s = [stream('2026-12-15T20:00:00Z')]
+    expect(matchStreams(s, [play('end', '2026-12-15T20:00:04+00:00')]).get(0)?.id).toBe('end')
+    expect(matchStreams(s, [play('start', '2026-12-15T19:56:41+00:00')]).get(0)?.id).toBe('start')
   })
+  it('does not match another track, or the same track at another time', () => {
+    const s = [stream('2026-12-15T20:00:00Z')]
+    expect(matchStreams(s, [play('a', '2026-12-15T20:00:00Z', 'Other'), play('b', '2026-12-15T20:01:00Z')]).size).toBe(0)
+  })
+  it('pairs a track on repeat one to one', () => {
+    const s = [stream('2026-12-15T20:00:00Z'), stream('2026-12-15T20:03:20Z'), stream('2026-12-15T20:06:40Z')]
+    const m = matchStreams(s, [play('p1', '2026-12-15T20:00:00Z'), play('p2', '2026-12-15T20:03:20Z')])
+    expect([m.get(0)?.id, m.get(1)?.id, m.get(2)?.id]).toEqual(['p1', 'p2', undefined])
+  })
+  it('matches by Spotify ID or by title without the guest list', () => {
+    const s = [stream('2026-12-15T20:00:00Z', 1000, 'Wings (feat. Guest)', 'x1')]
+    expect(matchStreams(s, [play('t', '2026-12-15T20:00:00Z', 'WINGS')]).size).toBe(1)
+    expect(matchStreams(s, [play('i', '2026-12-15T20:00:00Z', 'Renamed', 'x1')]).size).toBe(1)
+  })
+  it('stops when the two sources do not line up', () => {
+    const stored = Array.from({ length: 30 }, (_, i) => play(`p${i}`, new Date(Date.UTC(2026, 11, 15, 1, i)).toISOString()))
+    const from = Date.UTC(2026, 11, 15), to = Date.UTC(2026, 11, 16)
+    expect(linesUp(stored, new Set(), from, to)).toBe(false)
+    expect(linesUp(stored, new Set(stored.slice(0, 20).map(p => p.id)), from, to)).toBe(true)
+    expect(linesUp(stored.slice(0, 5), new Set(), from, to)).toBe(true) // too few to judge
+  })
+})
 
-  it('rejects non-audio streaming history files', () => {
-    expect(validPattern.test('Streaming_History_Video_2023.json')).toBe(false)
-    expect(validPattern.test('Playlist1.json')).toBe(false)
-    expect(validPattern.test('YourLibrary.json')).toBe(false)
-    expect(validPattern.test('StreamingHistory_music_0.json')).toBe(false)
+describe('storing', () => {
+  it('gives a stream the same key every time, with measured play time', () => {
+    const s = slimRecord(record())!
+    expect(historyRow(s)).toMatchObject({ canonical_key: historyKey(s), duration_ms: 200_000, source: 'spotify_history', spotify_track_id: 'abc123' })
+    expect(historyKey({ ...s, ts: '2026-12-15T20:00:00.000Z' })).toBe(historyKey(s))
+  })
+  it('rejects malformed requests', () => {
+    for (const bad of [null, [], 'x', [{}], [{ ts: 'x', ms: 1, track: 'a', artist: 'b' }], [{ ts: '2026-12-15T20:00:00Z', ms: -1, track: 'a', artist: 'b' }]]) {
+      expect(() => parseBatch(bad)).toThrow(ImportRefused)
+    }
   })
 })

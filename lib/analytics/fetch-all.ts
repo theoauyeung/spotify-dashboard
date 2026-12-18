@@ -5,6 +5,7 @@
  */
 
 const PAGE = 1000
+const PARALLEL = 6
 const IN_CHUNK = 150 // ~150 UUIDs keeps the request URL well under 8 KB
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -12,13 +13,18 @@ type Query = any
 
 /** Fetch every row: `build` must return a fresh, deterministically ordered query. */
 export async function fetchAll<T>(build: () => Query): Promise<T[]> {
-  const out: T[] = []
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await build().range(from, from + PAGE - 1)
+  const page = async (n: number): Promise<T[]> => {
+    const { data, error } = await build().range(n * PAGE, (n + 1) * PAGE - 1)
     if (error) throw new Error(error.message)
-    out.push(...((data ?? []) as T[]))
-    if (!data || data.length < PAGE) return out
+    return (data ?? []) as T[]
   }
+  const out = await page(0)
+  // Years of history run to many pages: after a full first one, read several at a time.
+  for (let n = 1; out.length === n * PAGE; n += PARALLEL) {
+    const pages = await Promise.all(Array.from({ length: PARALLEL }, (_, i) => page(n + i)))
+    for (const p of pages) for (const row of p) out.push(row)
+  }
+  return out
 }
 
 /** Run `build(chunk)` for each chunk of ids, paginating each, and concatenate. */

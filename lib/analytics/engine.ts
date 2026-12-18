@@ -3,6 +3,7 @@ import { normalizeImageUrl } from '@/lib/artwork/hosts'
 import { estimateListenDurations, type DurationEstimate } from './listening-time'
 import { aggregateArtists, countArtistRoles, rankArtists, rankEntities, toMinutes, type CreditRow } from './rankings'
 import { attributeListens, type AttributionListen } from './attribution'
+import { heardInHistory } from '@/lib/spotify/first-heard'
 import { identifyListens, type IdentityListen } from './identity'
 import { loadAttribution, SPOTIFY_CREDIT_COLUMNS, type Attribution } from './attribution-data'
 import { fetchAll, fetchIn } from './fetch-all'
@@ -388,9 +389,15 @@ async function computeDiscovery(db: any, listens: any[], credits: CreditRow[], a
   const earlierIds = new Set(earlier.map(l => l.id))
   const heardBefore = new Set(attribution.credits
     .filter(c => c.role !== 'contributor' && earlierIds.has(c.listen_id)).map(c => c.artist_key))
-  const newArtists = new Set(credits.filter(c => c.role === 'primary' && !heardBefore.has(c.artist_key)).map(c => c.artist_key)).size
   const songsBefore = new Set(earlier.map(l => l.song_key))
-  const newTracks = new Set(listens.map(l => l.song_key).filter(k => !songsBefore.has(k))).size
+  const lead = new Map<string, string>()
+  for (const c of credits) if (c.role === 'primary' && !lead.has(c.listen_id)) lead.set(c.listen_id, c.artist_name)
+  const artistsNow = new Map(credits.filter(c => c.role === 'primary' && !heardBefore.has(c.artist_key)).map(c => [c.artist_key, c.artist_name]))
+  const songsNow = new Map<string, { artist: string; title: string }>(listens.filter(l => !songsBefore.has(l.song_key))
+    .map(l => [l.song_key, { artist: lead.get(l.id) ?? l.artist_name, title: l.track_name }]))
+  const history = await heardInHistory(db, period.start, [...artistsNow.values()], [...songsNow.values()])
+  const newArtists = [...artistsNow.values()].filter(name => !history.artist(name)).length
+  const newTracks = [...songsNow.values()].filter(s => !history.song(s.artist, s.title)).length
   const newAlbums = (albumSummaries ?? []).filter((s: { first_listened_at: string }) => isInPeriod(s.first_listened_at)).length
 
   return {

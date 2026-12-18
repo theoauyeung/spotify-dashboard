@@ -692,6 +692,7 @@ async function linkUnresolvedAlbums(db: DB): Promise<void> {
     .from('listens')
     .select('id, spotify_album_id, release_mbid')
     .is('release_group_mbid', null)
+    .neq('source', 'spotify_history') // no album IDs to look up; would crowd out the rest
     .order('listened_at', { ascending: false })
   if (!unlinked || unlinked.length === 0) { console.log('  Nothing to link'); return }
 

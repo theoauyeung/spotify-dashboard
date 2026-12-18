@@ -95,10 +95,12 @@ function titleFeatureText(title: string): string | null {
   return m ? (m[1] ?? m[2]).trim() : null
 }
 
+const featureParts = (text: string | null) => text?.split(/\s*(?:,|&|\band\b)\s*/i).filter(Boolean) ?? []
+
 function namedInFeature(text: string | null, name: string): boolean {
   if (!text) return false
   const n = normName(name)
-  if (text.split(/\s*(?:,|&|\band\b)\s*/i).some(p => p && (normName(p) === n || sameByWords(p, name)))) return true
+  if (featureParts(text).some(p => normName(p) === n || sameByWords(p, name))) return true
   return n.length >= 6 && normName(text).includes(n)
 }
 
@@ -130,7 +132,16 @@ export function resolveRoles(e: TrackEvidence): RoleCredit[] {
       if (c.join && FEATURE.test(c.join)) afterFeature = true
       return { mbid: c.mbid, spotifyId: null, name: c.name, role }
     })
-    if (sp.length === 0) return out
+    if (sp.length === 0) {
+      // Without Spotify's list, a guest list in the title serves: it is Spotify's
+      // own. Only when each guest it names was found, so an alias excludes nobody.
+      const guests = featureParts(feature)
+      const found = (p: string) => out.some((c, i) => i > 0 && (normName(p) === normName(c.name) || sameByWords(p, c.name)))
+      if (guests.length > 0 && guests.every(found)) {
+        for (const c of out) if (c.role === 'featured' && !namedInFeature(feature, c.name)) c.role = 'contributor'
+      }
+      return out
+    }
 
     // Pair the two lists: exact names first, then whole-word overlaps.
     const matched = new Map<number, number>() // Spotify index → MB index

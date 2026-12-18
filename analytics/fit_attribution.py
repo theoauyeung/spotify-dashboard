@@ -258,7 +258,7 @@ def load_catalogue() -> Catalogue:
 
     db = get_client()
     return Catalogue(
-        fetch_all(lambda: db.table("listens").select(LISTEN_COLUMNS).neq("source", "spotify_history").order("listened_at").order("id")),
+        fetch_all(lambda: db.table("listens").select(LISTEN_COLUMNS).order("listened_at").order("id")),
         fetch_all(lambda: db.table("artist_credits").select("entity_mbid,artist_mbid,credited_name,join_phrase,position")
                   .eq("entity_type", "recording").order("entity_mbid").order("position").order("id")))
 
@@ -269,10 +269,9 @@ def run_fit(history: list[str], wrapped_path: str) -> None:
     streams = load_history(history, wrapped["start"], wrapped["end"], wrapped.get("timezone", "UTC"))
     catalogue = load_catalogue()
 
-    # TODO(when the export arrives): the history names only the ALBUM artist, so
-    # guests are invisible until each track's artist list is fetched by its
-    # spotify_track_uri. Cache the result next to the export and add it to the
-    # catalogue as sp_names / sp_ids / sp_release. Until then, refuse to fit.
+    # The history names only the ALBUM artist. Guests come from the archive, which
+    # looks them up after an import (scripts/workers/match-history.ts, daily).
+    # Until that has covered nearly everything, refuse to fit.
     unknown = Counter()
     for s in streams:
         e = catalogue.evidence(s)
@@ -281,7 +280,7 @@ def run_fit(history: list[str], wrapped_path: str) -> None:
     covered = 1 - sum(unknown.values()) / max(len(streams), 1)
     print(f"{len(streams)} countable streams; track credits known for {covered:.1%}")
     if covered < 0.95:
-        print("Too few track credits to fit (need 95%). Most-played tracks still to look up:")
+        print("Too few track credits to fit (need 95%). Most-played tracks without credits:")
         for (uri, artist, track), n in unknown.most_common(20):
             print(f"  {n:4d}  {uri}  {artist} - {track}")
         raise SystemExit(1)

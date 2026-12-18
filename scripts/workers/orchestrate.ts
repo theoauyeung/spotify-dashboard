@@ -67,6 +67,9 @@ async function main() {
   const reconcileResult = runStage('Reconciliation', 'reconcile.ts', ['--mode=auto'])
   results.push(reconcileResult)
 
+  // Track artists for imported Spotify history (non-critical; resumes where it stopped)
+  results.push(runStage('History lookup', 'match-history.ts', ['--max=2500']))
+
   // Stage 3: Enrich (non-critical — artwork/metadata can be retried)
   const enrichResult = runStage('Enrichment', 'enrich.ts', ['--max-jobs=200'])
   results.push(enrichResult)
