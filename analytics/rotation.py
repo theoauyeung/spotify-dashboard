@@ -1,7 +1,9 @@
 """
 New in Rotation and Back in Rotation classification.
 
-Reads from entity_listen_summary + listens, writes to rotation_snapshots.
+Tracks and albums read entity_listen_summary + listens. Artists use role-weighted
+credits (lib/attribution.py), so a guest spot is not a play of the artist's own
+music. Writes to rotation_snapshots.
 Called by GitHub Actions on a daily schedule after the incremental sync.
 """
 from __future__ import annotations
@@ -13,9 +15,55 @@ import pandas as pd
 
 from lib.db import get_client, fetch_all
 from lib.config import get_int
+from lib.attribution import load_credits
 
 
 EntityType = Literal["track", "artist", "album"]
+
+
+def classify_artists(credits: list[dict], today: datetime.date, t: dict) -> tuple[list[dict], list[dict]]:
+    """New / back in rotation for artists. `credits`: rows from load_credits().
+
+    The listen thresholds apply to weighted streams; recent_listens stores actual
+    plays. Any earlier credited appearance, guest spots included, counts as
+    having heard the artist before.
+    """
+    since = today - datetime.timedelta(days=t["lookback_days"])
+    by_artist: dict[str, list[dict]] = {}
+    for c in credits:
+        by_artist.setdefault(c["artist_key"], []).append({**c, "day": datetime.date.fromisoformat(str(c["listened_at"])[:10])})
+
+    new, back = [], []
+    for key, rows in by_artist.items():
+        recent = [r for r in rows if r["day"] >= since]
+        earlier = [r["day"] for r in rows if r["day"] < since]
+        score = round(sum(r["credit"] for r in recent), 6)
+        days = len({r["day"] for r in recent})
+        base = {
+            "snapshot_date": today.isoformat(), "entity_type": "artist", "entity_id": key,
+            "recent_listens": len(recent), "distinct_days": days,
+        }
+        extra = {
+            "artist_name": rows[-1]["artist_name"], "weighted_streams": round(score, 2),
+            "primary_listens": sum(r["role"] == "primary" for r in recent),
+        }
+        if not earlier:
+            if score >= t["new_min_listens"] and days >= t["new_min_days"]:
+                new.append({**base, "rotation_type": "new", "inactivity_days": None, "resurgence_date": None,
+                            "qualifying_criteria": {"min_listens": t["new_min_listens"], "min_days": t["new_min_days"],
+                                                    "lookback_days": t["lookback_days"], **extra}})
+            continue
+        inactivity = (today - max(earlier)).days
+        if inactivity >= t["back_min_inactivity"] and score >= t["back_min_listens"] and days >= t["back_min_days"]:
+            back.append({**base, "rotation_type": "back", "inactivity_days": inactivity, "resurgence_date": since.isoformat(),
+                         "qualifying_criteria": {"min_inactivity_days": t["back_min_inactivity"],
+                                                 "min_resurgence_listens": t["back_min_listens"],
+                                                 "min_resurgence_days": t["back_min_days"], **extra}})
+    for group in (new, back):
+        group.sort(key=lambda s: (-s["qualifying_criteria"]["weighted_streams"], s["entity_id"]))
+        for i, s in enumerate(group):
+            s["rank"] = i + 1
+    return new, back
 
 
 def run(entity_type: EntityType = "track") -> dict:
@@ -30,6 +78,15 @@ def run(entity_type: EntityType = "track") -> dict:
     back_min_inactivity = get_int("back_in_rotation.min_inactivity_days", 30)
     back_min_listens = get_int("back_in_rotation.min_resurgence_listens", 3)
     back_min_days = get_int("back_in_rotation.min_resurgence_days", 2)
+
+    if entity_type == "artist":
+        new, back = classify_artists(load_credits(), today, {
+            "lookback_days": new_lookback_days, "new_min_listens": new_min_listens, "new_min_days": new_min_days,
+            "back_min_inactivity": back_min_inactivity, "back_min_listens": back_min_listens, "back_min_days": back_min_days,
+        })
+        if new or back:
+            db.table("rotation_snapshots").insert(new + back).execute()
+        return {"new": len(new), "back": len(back)}
 
     cutoff = today - datetime.timedelta(days=new_lookback_days)
 

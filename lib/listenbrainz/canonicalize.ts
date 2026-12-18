@@ -76,6 +76,14 @@ export function isSameUnmatchedEvent(
     row.track_name.toLowerCase().trim() === rep.trackName.toLowerCase().trim()
 }
 
+/**
+ * One play of one submission. The MSID alone identifies a track, not a play:
+ * keying by it gave every repeat play's links and credits to the latest one.
+ */
+export function playKey(msid: string, listenedAt: string | Date): string {
+  return `${msid}|${Math.floor(new Date(listenedAt).getTime() / 1000)}`
+}
+
 /** Identity of a playback: the second it ended plus its (case-folded) title. */
 export function eventKey(e: { listenedAt: Date; trackName: string }): string {
   return `${Math.floor(e.listenedAt.getTime() / 1000)}|${e.trackName.toLowerCase().trim()}`

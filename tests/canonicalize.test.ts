@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { getCanonicalKey, normalizeEntry, groupByCanonical } from '@/lib/listenbrainz/canonicalize'
+import { getCanonicalKey, normalizeEntry, groupByCanonical, playKey } from '@/lib/listenbrainz/canonicalize'
 import type { LBListen } from '@/lib/listenbrainz/types'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -391,5 +391,12 @@ describe('isSameUnmatchedEvent (norm→mb upgrade matching)', () => {
     const rep = { listenedAt: new Date('2026-12-15T22:53:27Z'), trackName: 'Heroes' }
     expect(isSameUnmatchedEvent({ listened_at: '2026-12-15T22:53:28+00:00', track_name: 'Heroes' }, rep)).toBe(false)
     expect(isSameUnmatchedEvent({ listened_at: '2026-12-15T22:53:27+00:00', track_name: 'Lazarus' }, rep)).toBe(false)
+  })
+})
+
+describe('playKey', () => {
+  it('tells repeat plays of one track apart, whatever the timestamp format', () => {
+    expect(playKey('m', '2026-12-15T22:53:27+00:00')).toBe(playKey('m', new Date('2026-12-15T22:53:27.000Z')))
+    expect(playKey('m', '2026-12-15T22:53:27+00:00')).not.toBe(playKey('m', '2026-12-15T23:10:00+00:00'))
   })
 })

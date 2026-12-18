@@ -27,11 +27,24 @@ and how many plays were cut short.
 
 ## Attribution
 
-- **Rankings** credit every artist on a collaboration with the full play and its
-  full minutes ("FIND YOUR WINGS" counts in full for Tyler, The Creator and for
-  Kali Uchis).
-- **Shares of listening time** split a collaboration's minutes evenly between its
-  artists, so shares add up to 100%.
+- **Artists rank by weighted credit.** A solo track counts in full. Main artists on
+  a joint track split it equally. With featured guests, the main artists share 80%
+  and the guests share 20%. Minutes are divided the same way. Spotify ranks Wrapped
+  artists on the same principle but does not publish its weights, so 80/20 is
+  provisional: see [the research design](attribution-weights-research.md).
+- **Play counts are actual plays.** The weighted score only decides the order and is
+  never shown as a play count. A frequent guest can therefore rank below an artist
+  with fewer plays.
+- **Who counts as what.** Spotify's artist list for the track decides who is credited;
+  MusicBrainz's join phrases ("feat.", "&"), the title and the release artists
+  decide the role. People MusicBrainz names but Spotify does not (backing vocals,
+  session players) get no listening credit, and neither do soundtrack titles that
+  Spotify lists as artists. Album-level credits never add an artist.
+- **The artist count** is artists heard as a main artist. Those met only as guests are
+  counted separately.
+- **Stored data is untouched.** Roles and weights are worked out when statistics are
+  computed (`lib/analytics/attribution.ts`, mirrored for rotation and eras in
+  `analytics/lib/attribution.py`).
 - **The Listening Calendar** assigns each play to the local calendar day it was
   logged on (in the archive timezone, America/Los_Angeles by default), and rounds
   each week's or day's minutes so the buckets add up exactly to the headline.

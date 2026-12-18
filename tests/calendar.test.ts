@@ -64,11 +64,13 @@ describe('buildCalendar', () => {
     listen('c', '2026-12-15T21:00:00Z', 'Slide Away', 'Oasis', 'rg-2'),
     listen('d', '2026-12-16T20:00:00Z', 'Slide Away', 'Oasis', 'rg-2'),
   ]
+  const solo = (listen_id: string, artist_mbid: string, artist_name: string): CreditRow =>
+    ({ listen_id, artist_key: artist_mbid, artist_mbid, artist_name, role: 'primary', credit: 1, share: 1 })
   const credits: CreditRow[] = [
-    { listen_id: 'a', artist_mbid: 'lcd', artist_name: 'LCD Soundsystem' },
-    { listen_id: 'b', artist_mbid: 'lcd', artist_name: 'LCD Soundsystem' },
-    { listen_id: 'c', artist_mbid: 'oasis', artist_name: 'Oasis' },
-    { listen_id: 'd', artist_mbid: 'oasis', artist_name: 'Oasis' },
+    solo('a', 'lcd', 'LCD Soundsystem'),
+    solo('b', 'lcd', 'LCD Soundsystem'),
+    solo('c', 'oasis', 'Oasis'),
+    solo('d', 'oasis', 'Oasis'),
   ]
   const ms = new Map([['a', 500_000], ['b', 500_000], ['c', 400_000], ['d', 330_000]])
   const cal = buildCalendar(specs, listens, credits, ms, TZ, '2026-12-17', '2026-12-14')

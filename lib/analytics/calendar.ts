@@ -5,7 +5,7 @@
 // minute estimates as the rest of the dashboard, so bucket totals reconcile with
 // the headline figures. Artwork is attached by the engine afterwards.
 
-import { aggregateArtists, rankEntities, type CreditRow } from './rankings'
+import { aggregateArtists, countArtistRoles, rankArtists, rankEntities, type CreditRow } from './rankings'
 
 export type CalendarUnit = 'week' | 'day' | 'month'
 export type BucketState = 'active' | 'future' | 'before-tracking'
@@ -135,7 +135,7 @@ export function buildCalendar(
     const ms = ls.reduce((s, l) => s + (msByListen.get(l.id) ?? 0), 0)
     const bucketCredits = ls.flatMap(l => creditsByListen.get(l.id) ?? [])
 
-    const artist = rankEntities(aggregateArtists(bucketCredits, msByListen), 'plays', 1)[0]
+    const artist = rankArtists(aggregateArtists(bucketCredits, msByListen), 'plays', 1)[0]
 
     const tracks = new Map<string, { name: string; artistName: string; rgMbid: string | null; listens: number; ms: number }>()
     const albums = new Map<string, { name: string; artistName: string; rgMbid: string | null; listens: number; ms: number }>()
@@ -164,7 +164,7 @@ export function buildCalendar(
       plays: ls.length,
       ms,
       minutes: 0,
-      uniqueArtists: new Set(bucketCredits.map(c => c.artist_mbid ?? c.artist_name)).size,
+      uniqueArtists: countArtistRoles(bucketCredits).primary,
       uniqueTracks: tracks.size,
       topArtist: artist ? { name: artist.name, mbid: artist.mbid, listens: artist.listens, ms: artist.ms } : null,
       topTrack: rankEntities([...tracks.values()], 'plays', 1)[0] ?? null,

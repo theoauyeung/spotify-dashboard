@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 # Import only the pure logic (no DB calls) to test in isolation
-from rotation import EntityType
+from rotation import EntityType, classify_artists
 
 
 def make_listens(entity_id: str, dates: list[str], mbid_col: str = "recording_mbid") -> pd.DataFrame:
@@ -103,3 +103,25 @@ class TestBackInRotationCriteria:
 
         qualifies = (inactivity_days >= 30 and recent_listens >= 3 and recent_days >= 2)
         assert qualifies is False
+
+
+class TestArtistsUseWeightedCredit:
+    T = {"lookback_days": 30, "new_min_listens": 5, "new_min_days": 3,
+         "back_min_inactivity": 30, "back_min_listens": 3, "back_min_days": 2}
+    TODAY = datetime.date(2027, 3, 1)
+
+    def credits(self, key, role, credit, ages):
+        return [{"artist_key": key, "artist_name": key, "role": role, "credit": credit,
+                 "listened_at": (self.TODAY - datetime.timedelta(days=a)).isoformat() + "T12:00:00+00:00"} for a in ages]
+
+    def test_a_frequent_guest_is_not_new_in_rotation(self):
+        ages = [1, 2, 3, 4, 5, 6]
+        new, _ = classify_artists(self.credits("lead", "primary", 0.9, ages) + self.credits("guest", "featured", 0.1, ages), self.TODAY, self.T)
+        assert [s["entity_id"] for s in new] == ["lead"]
+        assert new[0]["recent_listens"] == 6  # actual plays, not the score
+        assert new[0]["qualifying_criteria"]["weighted_streams"] == 5.4
+
+    def test_returning_artist_is_back_not_new(self):
+        new, back = classify_artists(self.credits("a", "primary", 1.0, [90, 5, 4, 3]), self.TODAY, self.T)
+        assert new == [] and [s["entity_id"] for s in back] == ["a"]
+        assert back[0]["inactivity_days"] == 90

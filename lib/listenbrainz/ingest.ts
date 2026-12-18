@@ -10,7 +10,7 @@
  */
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
-import { normalizeEntry, groupByCanonical, extractEnrichmentTargets, isSameUnmatchedEvent } from './canonicalize'
+import { normalizeEntry, groupByCanonical, extractEnrichmentTargets, isSameUnmatchedEvent, playKey } from './canonicalize'
 import { mergeListenAttribution, type StoredAttribution } from './attribution'
 import { extractArtistCredits } from './normalize'
 import type { LBListen } from './types'
@@ -212,14 +212,14 @@ export async function ingestBatch(
     // Build map from canonical event's representative MSID → canonical id
     const msidToId: Record<string, string> = {}
     for (const row of canonicalRows ?? []) {
-      if (row.listenbrainz_id) msidToId[row.listenbrainz_id] = row.id
+      if (row.listenbrainz_id) msidToId[playKey(row.listenbrainz_id, row.listened_at)] = row.id
     }
 
     // For each canonical key group, link ALL raw entries to the canonical event
     for (const [canonicalKeyStr, group] of groups) {
       const rep = representatives.find(r => r.canonicalKey.key === canonicalKeyStr)
       if (!rep) continue
-      const listenId = absorbed.get(canonicalKeyStr) ?? msidToId[rep.msid]
+      const listenId = absorbed.get(canonicalKeyStr) ?? msidToId[playKey(rep.msid, rep.listenedAt)]
       if (!listenId) continue
 
       for (const entry of group) {
@@ -236,7 +236,7 @@ export async function ingestBatch(
   if (canonicalRows && canonicalRows.length > 0) {
     const msidToId: Record<string, string> = {}
     for (const row of canonicalRows) {
-      if (row.listenbrainz_id) msidToId[row.listenbrainz_id] = row.id
+      if (row.listenbrainz_id) msidToId[playKey(row.listenbrainz_id, row.listened_at)] = row.id
     }
 
     const creditRows: Array<{
@@ -249,7 +249,7 @@ export async function ingestBatch(
     }> = []
 
     for (const rep of representatives) {
-      const listenId = msidToId[rep.msid]
+      const listenId = msidToId[playKey(rep.msid, rep.listenedAt)]
       if (!listenId) continue
       const credits = extractArtistCredits(rep.rawPayload)
       for (const c of credits) {

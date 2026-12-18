@@ -1,7 +1,9 @@
 import { toZonedTime } from 'date-fns-tz'
 import { normalizeImageUrl } from '@/lib/artwork/hosts'
 import { estimateListenDurations, type DurationEstimate } from './listening-time'
-import { aggregateArtists, rankEntities, toMinutes, type CreditRow } from './rankings'
+import { aggregateArtists, countArtistRoles, rankArtists, rankEntities, toMinutes, type CreditRow } from './rankings'
+import { attributeListens, type AttributionListen } from './attribution'
+import { loadAttribution, SPOTIFY_CREDIT_COLUMNS, type Attribution } from './attribution-data'
 import { fetchAll, fetchIn } from './fetch-all'
 import { bucketSpecs, buildCalendar, daysBetween, localDate, mondayOf, type BucketAggregate } from './calendar'
 import { displayAlbumName } from '@/lib/display'
@@ -10,7 +12,7 @@ import { getTimezone, getAnalyticsConfigNumber } from '@/lib/config/settings'
 import type { StatsResponse, StatsOptions, ListeningCalendar, TopArtist, TopTrack, TopAlbum, TemporalStats, DiscoveryStats, DiversityStats, PersonalRecords, PeriodComparison } from './types'
 import { TRACKING_START, type Period } from './periods'
 
-const LISTEN_COLUMNS = 'id, listened_at, track_name, artist_name, album_name, recording_mbid, artist_mbid, release_group_mbid, source, duration_ms'
+const LISTEN_COLUMNS = 'id, listened_at, track_name, artist_name, album_name, recording_mbid, artist_mbid, release_group_mbid, source, duration_ms, ' + SPOTIFY_CREDIT_COLUMNS
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type DB = any
@@ -50,11 +52,8 @@ export async function getStats(period: Period, options: StatsOptions = {}): Prom
     return { ...buildEmptyResponse(period, timezone), calendar: await computeCalendar(db, period, [], [], new Map(), timezone) }
   }
 
-  const [durations, credits] = await Promise.all([
-    loadDurations(db, listens, start),
-    fetchIn<CreditRow>(listens.map(l => l.id), chunk => db.from('listen_artist_credits')
-      .select('listen_id, artist_mbid, artist_name').in('listen_id', chunk).order('listen_id').order('position')),
-  ])
+  const [durations, attribution] = await Promise.all([loadDurations(db, listens, start), loadAttribution(db)])
+  const credits = attributeListens(listens as AttributionListen[], attribution.catalogue, attribution.config)
   const msByListen = new Map([...durations.byId].map(([id, d]) => [id, d.ms]))
 
   const [topArtistsByMinutes, topArtistsByPlays] = await computeTopArtists(db, credits, msByListen, durations.totalMs, topN)
@@ -65,8 +64,8 @@ export async function getStats(period: Period, options: StatsOptions = {}): Prom
     await Promise.all([
       computeOverview(listens, credits, durations, period, timezone),
       computeTemporal(listens, period, timezone),
-      computeDiscovery(db, listens, period),
-      computeDiversity(listens, credits),
+      computeDiscovery(db, listens, credits, attribution, period),
+      computeDiversity(credits),
       computeRecords(listens, period, timezone),
     ])
 
@@ -74,7 +73,7 @@ export async function getStats(period: Period, options: StatsOptions = {}): Prom
 
   let comparison: PeriodComparison | null = null
   if (options.includeComparison !== false) {
-    comparison = await computeComparison(db, period, overview.totalListens, overview.estimatedMinutes, topArtistsByMinutes, timezone)
+    comparison = await computeComparison(db, period, overview.totalListens, overview.estimatedMinutes, topArtistsByPlays, attribution)
   }
 
   // Rankings default to plays for every category; the minutes ordering is under `rankings`.
@@ -187,7 +186,7 @@ function computeOverview(listens: Listen[], credits: CreditRow[], durations: Dur
 
   const uniqueTracks = new Set(listens.map(l => l.recording_mbid ?? `${l.track_name}::${l.artist_name}`)).size
   const uniqueAlbums = new Set(listens.map(l => l.release_group_mbid ?? l.album_name).filter(Boolean)).size
-  const uniqueArtists = new Set(credits.map(c => c.artist_mbid ?? c.artist_name)).size
+  const artistRoles = countArtistRoles(credits)
 
   // Use elapsed tracked days (not future days) for average
   const trackingStart = period.trackingStartDate ?? period.start
@@ -222,7 +221,9 @@ function computeOverview(listens: Listen[], credits: CreditRow[], durations: Dur
     imputedMinutesShare: durations.totalMs ? Math.round(durations.imputedMs / durations.totalMs * 100) / 100 : 0,
     cappedListens: durations.cappedListens,
     uniqueTracks,
-    uniqueArtists,
+    uniqueArtists: artistRoles.primary,
+    collaboratorArtists: artistRoles.featuredOnly,
+    creditedOnlyArtists: artistRoles.contributorOnly,
     uniqueAlbums,
     avgDailyListens,
     avgDailyMinutes,
@@ -231,13 +232,12 @@ function computeOverview(listens: Listen[], credits: CreditRow[], durations: Dur
   }
 }
 
-// Artists: each credited artist gets the full play and full minutes of a listen
-// (individual ranking); share of listening uses fractional minutes so that
-// shares across artists sum to 100%. See lib/analytics/rankings.ts.
+// Artists rank by role-weighted streams or minutes; actual appearances travel
+// alongside. See lib/analytics/attribution.ts and rankings.ts.
 async function computeTopArtists(db: DB, credits: CreditRow[], msByListen: Map<string, number>, totalMs: number, topN: number): Promise<[TopArtist[], TopArtist[]]> {
   const all = aggregateArtists(credits, msByListen)
-  const byMinutes = rankEntities(all, 'minutes', topN)
-  const byPlays = rankEntities(all, 'plays', topN)
+  const byMinutes = rankArtists(all, 'minutes', topN)
+  const byPlays = rankArtists(all, 'plays', topN)
 
   const mbids = [...byMinutes, ...byPlays].map(a => a.mbid).filter(Boolean) as string[]
   const artistRows = await fetchIn<{ artist_mbid: string; photo_url: string | null }>(mbids,
@@ -249,8 +249,12 @@ async function computeTopArtists(db: DB, credits: CreditRow[], msByListen: Map<s
     artistMbid: a.mbid,
     name: a.name,
     listens: a.listens,
+    primaryListens: a.primaryListens,
+    featuredListens: a.featuredListens,
+    weightedStreams: Math.round(a.score * 100) / 100,
     estimatedMinutes: toMinutes(a.ms),
-    sharePercent: totalMs ? Math.round((a.fractionalMs / totalMs) * 1000) / 10 : 0,
+    appearanceMinutes: toMinutes(a.appearanceMs),
+    sharePercent: totalMs ? Math.round((a.shareMs / totalMs) * 1000) / 10 : 0,
     photoUrl: a.mbid ? (photoMap[a.mbid] ?? null) : null,
     rank: i + 1,
     rankChange: null,
@@ -363,16 +367,15 @@ function computeTemporal(listens: any[], period: Period, timezone: string): Temp
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function computeDiscovery(db: any, listens: any[], period: Period): Promise<DiscoveryStats> {
-  const artistIds = [...new Set(listens.map(l => l.artist_mbid ?? l.artist_name).filter(Boolean))]
+async function computeDiscovery(db: any, listens: any[], credits: CreditRow[], attribution: Attribution, period: Period): Promise<DiscoveryStats> {
   const trackIds = [...new Set(listens.map(l => l.recording_mbid ?? `${l.track_name}::${l.artist_name}`))]
   const albumIds = [...new Set(listens.map(l => l.release_group_mbid).filter(Boolean))]
 
   const summaries = (type: string, ids: string[]) => fetchIn<{ entity_id: string; first_listened_at: string }>(ids,
     chunk => db.from('entity_listen_summary').select('entity_id, first_listened_at')
       .eq('entity_type', type).in('entity_id', chunk).order('entity_id'))
-  const [artistSummaries, trackSummaries, albumSummaries] = await Promise.all([
-    summaries('artist', artistIds), summaries('track', trackIds), summaries('album', albumIds),
+  const [trackSummaries, albumSummaries] = await Promise.all([
+    summaries('track', trackIds), summaries('album', albumIds),
   ])
 
   const isInPeriod = (ts: string) => {
@@ -380,7 +383,11 @@ async function computeDiscovery(db: any, listens: any[], period: Period): Promis
     return d >= period.start && d < period.end
   }
 
-  const newArtists = (artistSummaries ?? []).filter((s: { first_listened_at: string }) => isInPeriod(s.first_listened_at)).length
+  // New artists: heard as a primary artist now, and never credited on an earlier play.
+  const earlier = attribution.listens.filter(l => new Date(l.listened_at!) < period.start)
+  const heardBefore = new Set(attributeListens(earlier, attribution.catalogue, attribution.config)
+    .filter(c => c.role !== 'contributor').map(c => c.artist_key))
+  const newArtists = new Set(credits.filter(c => c.role === 'primary' && !heardBefore.has(c.artist_key)).map(c => c.artist_key)).size
   const newTracks = (trackSummaries ?? []).filter((s: { first_listened_at: string }) => isInPeriod(s.first_listened_at)).length
   const newAlbums = (albumSummaries ?? []).filter((s: { first_listened_at: string }) => isInPeriod(s.first_listened_at)).length
 
@@ -392,24 +399,13 @@ async function computeDiscovery(db: any, listens: any[], period: Period): Promis
   }
 }
 
-// Diversity uses fractional attribution: a listen to N artists contributes 1/N to each
-// for Shannon entropy and concentration calculations.
-function computeDiversity(listens: Listen[], creditRows: CreditRow[]): DiversityStats {
-  // Count credits per listen to compute fractional shares
-  const creditsPerListen: Record<string, number> = {}
-  for (const c of creditRows ?? []) {
-    creditsPerListen[c.listen_id] = (creditsPerListen[c.listen_id] ?? 0) + 1
-  }
+// Diversity runs on weighted shares: one play adds up to 1 across its artists.
+function computeDiversity(credits: CreditRow[]): DiversityStats {
+  const shares: Record<string, number> = {}
+  for (const c of credits) if (c.share > 0) shares[c.artist_key] = (shares[c.artist_key] ?? 0) + c.share
 
-  const fractionalCounts: Record<string, number> = {}
-  for (const c of creditRows ?? []) {
-    const key = c.artist_mbid ?? c.artist_name
-    const share = 1 / (creditsPerListen[c.listen_id] ?? 1)
-    fractionalCounts[key] = (fractionalCounts[key] ?? 0) + share
-  }
-
-  const total = listens.length
-  const sorted = Object.values(fractionalCounts).sort((a, b) => b - a)
+  const sorted = Object.values(shares).sort((a, b) => b - a)
+  const total = sorted.reduce((s, c) => s + c, 0) || 1
   const top5 = sorted.slice(0, 5).reduce((s, c) => s + c, 0)
   const top10 = sorted.slice(0, 10).reduce((s, c) => s + c, 0)
 
@@ -468,7 +464,7 @@ function computeRecords(listens: any[], period: Period, timezone: string): Perso
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function computeComparison(db: any, period: Period, currentListens: number, currentMinutes: number | null, topArtists: TopArtist[], timezone: string): Promise<PeriodComparison | null> {
+async function computeComparison(db: any, period: Period, currentListens: number, currentMinutes: number | null, topArtists: TopArtist[], attribution: Attribution): Promise<PeriodComparison | null> {
   const periodMs = period.end.getTime() - period.start.getTime()
   const prevEnd = period.start
   const prevStart = new Date(prevEnd.getTime() - periodMs)
@@ -482,14 +478,9 @@ async function computeComparison(db: any, period: Period, currentListens: number
   const delta = currentListens - prevTotal
   const deltaPercent = prevTotal > 0 ? Math.round((delta / prevTotal) * 1000) / 10 : 0
 
-  const prevCounts: Record<string, number> = {}
-  for (const l of prevListens) {
-    const key = l.artist_mbid ?? l.artist_name
-    prevCounts[key] = (prevCounts[key] ?? 0) + 1
-  }
-  const prevTop5 = new Set(
-    Object.entries(prevCounts).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k]) => k)
-  )
+  const prevMs = new Map([...prevDurations.byId].map(([id, d]) => [id, d.ms]))
+  const prevCredits = attributeListens(prevListens as AttributionListen[], attribution.catalogue, attribution.config)
+  const prevTop5 = new Set(rankArtists(aggregateArtists(prevCredits, prevMs), 'plays', 5).map(a => a.mbid ?? a.name))
   const newTopArtist = topArtists.find(a => !prevTop5.has(a.artistMbid ?? a.name))?.name ?? null
 
   return {
@@ -515,7 +506,7 @@ function buildEmptyResponse(period: Period, timezone: string): StatsResponse {
     overview: {
       totalListens: 0, estimatedMinutes: null, estimatedHours: null,
       durationCoverage: 0, imputedMinutesShare: 0, cappedListens: 0,
-      uniqueTracks: 0, uniqueArtists: 0, uniqueAlbums: 0,
+      uniqueTracks: 0, uniqueArtists: 0, collaboratorArtists: 0, creditedOnlyArtists: 0, uniqueAlbums: 0,
       avgDailyListens: 0, avgDailyMinutes: null,
       mostActiveDay: { date: '', listens: 0 },
       mostActiveHour: { hour: 0, listens: 0 },

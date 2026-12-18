@@ -406,6 +406,8 @@ export default function DashboardPage() {
 
           const artistBig = (a: TopArtist) => (byPlays ? a.listens.toLocaleString() : minutes(a.estimatedMinutes))
           const artistSmall = (a: TopArtist) => (byPlays ? `${minutes(a.estimatedMinutes)} min` : plural(a.listens, 'play'))
+          // Artists rank by weighted credit; the figures shown as plays are actual plays.
+          const artistHint = (a: TopArtist) => `${a.name}: ${plural(a.primaryListens, 'play')} as a main artist${a.featuredListens ? `, ${a.featuredListens} as a guest` : ''}. Ranking score ${a.weightedStreams}.`
           const artistLine = (a: TopArtist) => (byPlays
             ? `${plural(a.listens, 'play')} · ${minutes(a.estimatedMinutes)} min`
             : `${minutes(a.estimatedMinutes)} min · ${plural(a.listens, 'play')}`)
@@ -482,7 +484,7 @@ export default function DashboardPage() {
                               </div>
                               <div style={{ display: 'flex', gap: 8, alignItems: 'baseline', marginTop: 8 }}>
                                 <span style={{ fontFamily: SERIF, fontSize: 15, color: MUTED }}>{r.rank}</span>
-                                <span className="clip" title={r.name} style={{ fontFamily: SERIF, fontSize: 19 }}>{r.name}</span>
+                                <span className="clip" title={artistHint(r)} style={{ fontFamily: SERIF, fontSize: 19 }}>{r.name}</span>
                               </div>
                               <div style={{ fontSize: 12, color: MUTED, marginTop: 2 }}>{artistLine(r)}</div>
                             </div>
@@ -496,7 +498,7 @@ export default function DashboardPage() {
                       {rest.map(a => (
                         <li key={a.name} style={{ display: 'flex', alignItems: 'baseline', gap: 12, padding: '9px 0', borderBottom: `1px solid ${ROW}`, fontSize: 14 }}>
                           <span style={{ fontFamily: SERIF, color: MUTED, width: 20 }}>{a.rank}</span>
-                          <span className="clip" title={a.name} style={{ flex: 1 }}>{a.name}</span>
+                          <span className="clip" title={artistHint(a)} style={{ flex: 1 }}>{a.name}</span>
                           <span style={{ fontVariantNumeric: 'tabular-nums' }}>{artistBig(a)}</span>
                           <span style={{ fontSize: 12, color: MUTED, width: 64, textAlign: 'right' }}>{artistSmall(a)}</span>
                         </li>
@@ -579,7 +581,7 @@ export default function DashboardPage() {
                         ? fmtDay(rec.longestStreak.start, { day: 'numeric', month: 'short' })
                         : `${fmtDay(rec.longestStreak.start, { day: 'numeric' })}–${fmtDay(rec.longestStreak.end, { day: 'numeric', month: 'short' })}`}</dd></div>
                     )}
-                    <div><dt style={label}>SPREAD</dt><dd style={{ marginTop: 3 }}>Top 10 artists account for {Math.round(stats.diversity.top10SharePercent)}% of plays; {plural(stats.discovery.newArtists, 'artist')} {stats.discovery.newArtists === 1 ? 'was' : 'were'} heard for the first time</dd></div>
+                    <div><dt style={label}>SPREAD</dt><dd style={{ marginTop: 3 }}>Top 10 artists account for {Math.round(stats.diversity.top10SharePercent)}% of plays; {plural(stats.discovery.newArtists, 'artist')} {stats.discovery.newArtists === 1 ? 'was' : 'were'} heard for the first time{o.collaboratorArtists > 0 ? `; ${o.collaboratorArtists} more appeared only as guests` : ''}</dd></div>
                   </dl>
                 </div>
               </section>
@@ -601,7 +603,7 @@ export default function DashboardPage() {
             <h2 style={{ marginBottom: 12, fontSize: 11, letterSpacing: '0.14em', fontWeight: 600 }}>HOW THESE NUMBERS ARE MADE</h2>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px 40px', fontSize: 13, lineHeight: 1.55, color: BODY }}>
               <p style={{ flex: '2 1 420px' }}>
-                Minutes are <strong>estimated listening time</strong>, not measured playback: Spotify reports each play to ListenBrainz but not how long it ran. Each play counts as its track length, cut short when the next play began sooner, so a skip counts only the seconds before it. Collaborations count fully in rankings and are split between the artists for shares of listening time.
+                Minutes are <strong>estimated listening time</strong>, not measured playback: Spotify reports each play to ListenBrainz but not how long it ran. Each play counts as its track length, cut short when the next play began sooner, so a skip counts only the seconds before it. Artists rank by <strong>weighted credit</strong>: on a collaboration most of the play goes to the main artists and a smaller part to featured guests, and an artist’s minutes are divided the same way. Play counts are always actual plays, so a frequent guest can rank below an artist with fewer.
               </p>
               <dl style={{ flex: '1 1 260px', display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 12 }}>
                 {[

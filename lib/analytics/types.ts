@@ -6,7 +6,12 @@ export interface StatsOverview {
   imputedMinutesShare: number         // 0–1, share of estimated minutes from imputed durations
   cappedListens: number               // listens shortened to the gap since the previous listen
   uniqueTracks: number
+  /** Artists heard as a primary artist. */
   uniqueArtists: number
+  /** Artists heard only as a featured guest. */
+  collaboratorArtists: number
+  /** Named in credits only (backing vocals, session players): no listening credit. */
+  creditedOnlyArtists: number
   uniqueAlbums: number
   avgDailyListens: number
   avgDailyMinutes: number | null
@@ -17,8 +22,16 @@ export interface StatsOverview {
 export interface TopArtist {
   artistMbid: string | null
   name: string
+  /** Actual plays the artist appears on (unweighted). Not what Plays ranks by. */
   listens: number
+  primaryListens: number
+  featuredListens: number
+  /** Weighted streams: the Plays ranking score. Never show it as a play count. */
+  weightedStreams: number
+  /** Weighted minutes: the Minutes ranking score. */
   estimatedMinutes: number | null
+  /** Unweighted minutes of every play the artist appears on. */
+  appearanceMinutes: number | null
   sharePercent: number
   photoUrl: string | null
   rank: number

@@ -16,8 +16,20 @@ import pandas as pd
 import ruptures as rpt
 from scipy.spatial.distance import jensenshannon
 
-from lib.db import get_client, fetch_all
+from lib.db import get_client
 from lib.config import get_int, get_float
+from lib.attribution import load_credits
+
+
+def load_artist_credits() -> pd.DataFrame:
+    """One row per credited artist per play; `weight` adds up to 1 for each play."""
+    df = pd.DataFrame(load_credits())
+    if df.empty:
+        return df
+    df["listened_at"] = pd.to_datetime(df["listened_at"], utc=True)
+    df["date"] = df["listened_at"].dt.date
+    df["weight"] = df["share"]
+    return df
 
 
 def build_weekly_distributions(listens_df: pd.DataFrame, top_n_artists: int = 50) -> tuple[pd.DataFrame, list[str]]:
@@ -29,12 +41,14 @@ def build_weekly_distributions(listens_df: pd.DataFrame, top_n_artists: int = 50
         artist_ids: ordered list of artist column names
     """
     listens_df = listens_df.copy()
+    if "weight" not in listens_df.columns:
+        listens_df["weight"] = 1.0
     listens_df["week"] = pd.to_datetime(listens_df["listened_at"], utc=True).dt.to_period("W").apply(lambda r: r.start_time.date())
 
-    # Identify top N artists by total listens (limits dimensionality)
+    # Identify top N artists by weighted listens (limits dimensionality)
     top_artists = (
-        listens_df.groupby("artist_key")
-        .size()
+        listens_df.groupby("artist_key")["weight"]
+        .sum()
         .sort_values(ascending=False)
         .head(top_n_artists)
         .index.tolist()
@@ -42,8 +56,8 @@ def build_weekly_distributions(listens_df: pd.DataFrame, top_n_artists: int = 50
 
     pivot = (
         listens_df[listens_df["artist_key"].isin(top_artists)]
-        .groupby(["week", "artist_key"])
-        .size()
+        .groupby(["week", "artist_key"])["weight"]
+        .sum()
         .unstack(fill_value=0)
         .reindex(columns=top_artists, fill_value=0)
     )
@@ -82,22 +96,24 @@ def compute_era_stats(listens_df: pd.DataFrame, start_date: datetime.date, end_d
     if era_listens.empty:
         return {}
 
-    total = len(era_listens)
+    total = int(era_listens["listen_id"].nunique())
 
     # Dominant artists
     top_artists = (
         era_listens.groupby(["artist_key", "artist_name"])
-        .size()
-        .reset_index(name="count")
-        .sort_values("count", ascending=False)
+        .agg(count=("listen_id", "nunique"), weighted_streams=("weight", "sum"))
+        .reset_index()
+        .sort_values("weighted_streams", ascending=False)
         .head(5)
         .to_dict("records")
     )
     for a in top_artists:
-        a["listen_share"] = round(a["count"] / total, 3)
+        # count = actual plays; shares and order use weighted streams
+        a["weighted_streams"] = round(a["weighted_streams"], 2)
+        a["listen_share"] = round(a["weighted_streams"] / total, 3)
 
     # Shannon entropy (diversity)
-    counts = era_listens.groupby("artist_key").size().values
+    counts = era_listens.groupby("artist_key")["weight"].sum().values
     probs = counts / counts.sum()
     entropy = float(-np.sum(probs * np.log2(probs + 1e-10)))
 
@@ -118,16 +134,11 @@ def run() -> dict:
     min_segment_days = get_int("era_detection.min_segment_days", 14)
     min_weeks = max(1, min_segment_days // 7)
 
-    # Fetch all listens
-    rows = fetch_all(lambda: db.table("listens").select("id,listened_at,artist_mbid,artist_name").order("listened_at").order("id"))
-    if not rows or len(rows) < min_segment_days:
+    # Weighted artist credits for every listen
+    df = load_artist_credits()
+    if df.empty or df["listen_id"].nunique() < min_segment_days:
         print("Insufficient data for era detection.")
         return {"status": "insufficient_data", "eras": 0}
-
-    df = pd.DataFrame(rows)
-    df["listened_at"] = pd.to_datetime(df["listened_at"], utc=True)
-    df["date"] = df["listened_at"].dt.date
-    df["artist_key"] = df["artist_mbid"].fillna(df["artist_name"])
 
     input_start = df["date"].min()
     input_end = df["date"].max()
@@ -192,11 +203,7 @@ def apply_detection_run(run_id: str) -> int:
     boundaries = [datetime.date.fromisoformat(d) for d in (run["boundaries_detected"] or [])]
 
     # Fetch all listens for stats
-    df = pd.DataFrame(fetch_all(lambda: db.table("listens").select("id,listened_at,artist_mbid,artist_name").order("listened_at").order("id")))
-    df["listened_at"] = pd.to_datetime(df["listened_at"], utc=True)
-    df["date"] = df["listened_at"].dt.date
-    df["artist_key"] = df["artist_mbid"].fillna(df["artist_name"])
-    df["artist_name"] = df["artist_name"]
+    df = load_artist_credits()
 
     # Build era date ranges
     all_dates = sorted([df["date"].min()] + boundaries + [None])  # None = ongoing
