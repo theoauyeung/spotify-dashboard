@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { denyUnlessAdmin } from '@/lib/auth'
 import { createServerClient } from '@/lib/supabase/server'
 
 export async function GET() {
@@ -11,6 +12,9 @@ export async function GET() {
 }
 
 export async function PUT(req: NextRequest) {
+  const denied = denyUnlessAdmin(req)
+  if (denied) return denied
+
   const db = createServerClient()
   const { type, key, value } = await req.json()
 

@@ -40,6 +40,9 @@ and how many plays were cut short.
   decide the role. People MusicBrainz names but Spotify does not (backing vocals,
   session players) get no listening credit, and neither do soundtrack titles that
   Spotify lists as artists. Album-level credits never add an artist.
+- **One song, one entry.** Plays are grouped by lead artist and title, because
+  ListenBrainz matches only some plays of a song to a recording and sources spell
+  the artists differently. Live versions and remasters stay separate.
 - **The artist count** is artists heard as a main artist. Those met only as guests are
   counted separately.
 - **Stored data is untouched.** Roles and weights are worked out when statistics are

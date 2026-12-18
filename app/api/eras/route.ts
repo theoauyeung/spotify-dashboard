@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { denyUnlessAdmin } from '@/lib/auth'
 import { createServerClient } from '@/lib/supabase/server'
 import { getColdStartStatus } from '@/lib/config/settings'
 
@@ -27,6 +28,9 @@ export async function GET() {
 }
 
 export async function PATCH(req: Request) {
+  const denied = denyUnlessAdmin(req)
+  if (denied) return denied
+
   const db = createServerClient()
   const { id, title, description } = await req.json()
 

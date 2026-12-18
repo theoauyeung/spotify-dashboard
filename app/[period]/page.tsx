@@ -248,6 +248,9 @@ export default function DashboardPage() {
   const [spotifyFiles, setSpotifyFiles] = useState<FileList | null>(null)
   const [importing, setImporting] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  // The action waiting for the admin password, if one was refused without it
+  const [locked, setLocked] = useState<'sync' | 'import' | null>(null)
+  const [password, setPassword] = useState('')
   const { rotation, lastSync } = useSideData()
   const yearlyOpen = Date.now() >= YEARLY_OPENS.getTime()
 
@@ -287,11 +290,30 @@ export default function DashboardPage() {
     fetchStats(period, next)
   }
 
+  /** POST with the remembered admin password; a refusal opens the password field. */
+  const adminPost = async (url: string, action: 'sync' | 'import', body?: FormData): Promise<Response | null> => {
+    const res = await fetch(url, { method: 'POST', body, headers: { 'x-admin-secret': localStorage.getItem(ADMIN_KEY) ?? '' } })
+    if (res.status !== 401) { setLocked(null); return res }
+    setSyncMsg(localStorage.getItem(ADMIN_KEY) ? 'That password was not accepted' : null)
+    localStorage.removeItem(ADMIN_KEY)
+    setLocked(action)
+    return null
+  }
+
+  const unlock = () => {
+    if (!password || !locked) return
+    localStorage.setItem(ADMIN_KEY, password)
+    setPassword('')
+    if (locked === 'sync') triggerSync()
+    else importSpotify()
+  }
+
   const triggerSync = async () => {
     setSyncing(true)
     setSyncMsg(null)
     try {
-      const res = await fetch('/api/sync/run', { method: 'POST' })
+      const res = await adminPost('/api/sync/run', 'sync')
+      if (!res) return
       const data = await res.json()
       setSyncMsg(res.ok ? `Synced — ${data.imported ?? 0} new listens` : (data.error ?? 'Sync failed'))
       if (res.ok) fetchStats(period, offset)
@@ -308,14 +330,17 @@ export default function DashboardPage() {
     const form = new FormData()
     for (const f of Array.from(spotifyFiles)) form.append('files', f)
     try {
-      const res = await fetch('/api/sync/spotify-import', { method: 'POST', body: form })
+      const res = await adminPost('/api/sync/spotify-import', 'import', form)
+      if (!res) return // keep the chosen files for the retry
       const data = await res.json()
       setSyncMsg(res.ok ? `Imported ${data.imported ?? 0} listens` : (data.error ?? 'Import failed'))
       if (res.ok) fetchStats(period, offset)
-    } finally {
-      setImporting(false)
       setSpotifyFiles(null)
       if (fileInputRef.current) fileInputRef.current.value = ''
+    } catch {
+      setSyncMsg('Import failed')
+    } finally {
+      setImporting(false)
     }
   }
 
@@ -638,12 +663,23 @@ export default function DashboardPage() {
               {importing ? 'Importing…' : `Upload ${plural(spotifyFiles.length, 'file')}`}
             </button>
           )}
+          {locked && (
+            <form onSubmit={e => { e.preventDefault(); unlock() }} style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+              <input type="password" value={password} onChange={e => setPassword(e.target.value)} autoFocus
+                autoComplete="current-password" aria-label="Admin password" placeholder="Admin password"
+                style={{ border: 'none', borderBottom: `1px solid ${INK}`, background: 'none', color: INK, font: 'inherit', padding: '6px 0', width: 150 }} />
+              <button type="submit" disabled={!password || syncing || importing} style={utilBtn}>Unlock</button>
+            </form>
+          )}
           {syncMsg && <span role="status" style={{ color: MUTED }}>{syncMsg}</span>}
         </div>
       </div>
     </div>
   )
 }
+
+/** Where this browser remembers the admin password. */
+const ADMIN_KEY = 'tay-admin'
 
 const arrow: CSSProperties = { width: 44, height: 44, border: 'none', background: 'none', fontSize: 18 }
 

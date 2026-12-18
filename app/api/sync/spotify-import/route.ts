@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { denyUnlessAdmin } from '@/lib/auth'
 import { createServerClient } from '@/lib/supabase/server'
 import { importSpotifyHistory } from '@/lib/spotify/import'
 
 export async function POST(req: NextRequest) {
+  const denied = denyUnlessAdmin(req)
+  if (denied) return denied
+
   const db = createServerClient()
   const formData = await req.formData()
   const files = formData.getAll('files') as File[]

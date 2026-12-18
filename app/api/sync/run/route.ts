@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { revalidatePath } from 'next/cache'
+import { denyUnlessAdmin } from '@/lib/auth'
 import { createServerClient } from '@/lib/supabase/server'
 import { ingestBatch } from '@/lib/listenbrainz/ingest'
 import { fetchListens, delay } from '@/lib/listenbrainz/client'
@@ -7,7 +8,10 @@ import { fetchListens, delay } from '@/lib/listenbrainz/client'
 const TRACKING_START_TS = 1797235200  // Dec 14 2026 00:00 UTC
 const OVERLAP_SECONDS = 7 * 24 * 60 * 60  // 7-day rolling overlap
 
-export async function POST() {
+export async function POST(req: Request) {
+  const denied = denyUnlessAdmin(req)
+  if (denied) return denied
+
   const db = createServerClient()
 
   // Guard: reject if a sync is already running (within last 10 min)
@@ -93,5 +97,3 @@ export async function POST() {
   })
 }
 
-// Vercel Cron calls GET
-export const GET = POST

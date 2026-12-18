@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { fromZonedTime } from 'date-fns-tz'
+import { denyUnlessAdmin } from '@/lib/auth'
 import { createServerClient } from '@/lib/supabase/server'
 import { getTimezone, getAnalyticsConfigNumber } from '@/lib/config/settings'
 import { getStats } from '@/lib/analytics/engine'
@@ -13,9 +14,12 @@ function computeVolumeAndIssue(year: number, month: number): { volume: number | 
 }
 
 export async function POST(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ year: string; month: string }> }
 ) {
+  const denied = denyUnlessAdmin(req)
+  if (denied) return denied
+
   const { year: yearStr, month: monthStr } = await params
   const year = parseInt(yearStr)
   const month = parseInt(monthStr)

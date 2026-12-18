@@ -27,6 +27,8 @@ export interface CalendarListen {
   album_name: string | null
   recording_mbid: string | null
   release_group_mbid: string | null
+  /** See identity.ts. */
+  song_key: string
 }
 
 export interface BucketAggregate extends BucketSpec {
@@ -141,7 +143,7 @@ export function buildCalendar(
     const albums = new Map<string, { name: string; artistName: string; rgMbid: string | null; listens: number; ms: number }>()
     for (const l of ls) {
       const lms = msByListen.get(l.id) ?? 0
-      const tk = l.recording_mbid ?? `${l.track_name}::${l.artist_name}`
+      const tk = l.song_key
       const t = tracks.get(tk) ?? { name: l.track_name, artistName: l.artist_name, rgMbid: l.release_group_mbid, listens: 0, ms: 0 }
       t.listens++; t.ms += lms; t.rgMbid = t.rgMbid ?? l.release_group_mbid
       tracks.set(tk, t)

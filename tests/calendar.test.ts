@@ -5,7 +5,7 @@ import type { CreditRow } from '@/lib/analytics/rankings'
 const TZ = 'America/Los_Angeles'
 
 function listen(id: string, at: string, track: string, artist: string, rg: string | null = null): CalendarListen {
-  return { id, listened_at: at, track_name: track, artist_name: artist, album_name: rg ? `Album ${rg}` : null, recording_mbid: `rec-${track}`, release_group_mbid: rg }
+  return { id, listened_at: at, track_name: track, artist_name: artist, album_name: rg ? `Album ${rg}` : null, recording_mbid: `rec-${track}`, release_group_mbid: rg, song_key: `rec-${track}` }
 }
 
 describe('bucketSpecs', () => {
