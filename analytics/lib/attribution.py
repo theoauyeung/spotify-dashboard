@@ -292,13 +292,18 @@ def attribute_listens(listens: list[dict], cat: Catalogue, cfg: dict) -> list[di
 
 _INFO = "raw_data->track_metadata->additional_info"
 LISTEN_COLUMNS = (
-    "id,listened_at,track_name,artist_name,artist_mbid,recording_mbid,source,"
+    "id,listened_at,track_name,artist_name,album_name,artist_mbid,recording_mbid,release_group_mbid,source,"
     f"sp_names:{_INFO}->artist_names,sp_ids:{_INFO}->spotify_artist_ids,sp_release:{_INFO}->release_artist_names"
 )
 
 
 def load_credits() -> list[dict]:
     """Every credited artist (no contributors) on every play in the archive."""
+    return load_archive()[1]
+
+
+def load_archive() -> tuple[list[dict], list[dict]]:
+    """Every play, and every credited artist (no contributors) on it."""
     from lib.config import get
     from lib.db import fetch_all, get_client
 
@@ -310,4 +315,4 @@ def load_credits() -> list[dict]:
     # Spotify history rows have no track-level credits to learn from (as in attribution-data.ts).
     catalogue = Catalogue([l for l in listens if l["source"] != "spotify_history"], recordings)
     rows = attribute_listens(listens, catalogue, parse_config(get(CONFIG_KEY)))
-    return [r for r in rows if r["role"] != "contributor"]
+    return listens, [r for r in rows if r["role"] != "contributor"]

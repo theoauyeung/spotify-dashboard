@@ -51,6 +51,8 @@ and how many plays were cut short.
   stream's end or start. Streams under 30 seconds, podcasts and private sessions are
   left out. If most known plays are missing from the file for the same dates, the
   import stops. Guests are looked up in MusicBrainz afterwards, over several days.
+- **Back in Rotation** measures the break between two plays: the last one before the
+  return and the return itself. Only plays since the return count.
 - **The artist count** is artists heard as a main artist. Those met only as guests are
   counted separately.
 - **Stored data is untouched.** Roles and weights are worked out when statistics are

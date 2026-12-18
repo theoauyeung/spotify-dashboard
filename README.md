@@ -98,8 +98,10 @@ Spotify history spanning ≥ 3 months immediately unlocks rotation and era featu
 
 Runs daily via GitHub Actions. For each entity type (track / artist / album):
 
-- **New in Rotation** — first listen within the past 45 days, ≥ 5 listens across ≥ 3 distinct days
-- **Back in Rotation** — gap of ≥ 30 days with no listens, then ≥ 3 listens across ≥ 2 days
+- **New in Rotation** — first ever listen within the past 30 days, then ≥ 5 listens (artists: 10) across ≥ 3 distinct days
+- **Back in Rotation** — returned within the past 30 days after a break of ≥ 30 days, with ≥ 3 listens across ≥ 2 days since the return
+
+Both read the plays themselves, imported Spotify history included. The features appear after 45 and 60 days of tracking, or at once with 3 months of Spotify history.
 
 All thresholds live in the `analytics_config` table, not hardcoded.
 

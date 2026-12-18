@@ -1,127 +1,106 @@
-"""Tests for rotation classification logic using synthetic data."""
+"""Tests for rotation classification, with invented plays."""
 import datetime
-import sys
 import os
+import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
-import pandas as pd
-import pytest
+from lib.identity import song_title
+from rotation import classify, plays_by_type
 
-# Import only the pure logic (no DB calls) to test in isolation
-from rotation import EntityType, classify_artists
-
-
-def make_listens(entity_id: str, dates: list[str], mbid_col: str = "recording_mbid") -> pd.DataFrame:
-    return pd.DataFrame({
-        "listened_at": dates,
-        mbid_col: [entity_id] * len(dates),
-        "artist_name": ["Test Artist"] * len(dates),
-    })
+T = {"lookback_days": 30, "new_min_listens": 5, "new_min_days": 3,
+     "back_min_inactivity": 30, "back_min_listens": 3, "back_min_days": 2}
+TODAY = datetime.date(2027, 3, 1)
 
 
-def days_ago(n: int) -> str:
-    return (datetime.date.today() - datetime.timedelta(days=n)).isoformat()
+def at(age: int) -> str:
+    return (TODAY - datetime.timedelta(days=age)).isoformat() + "T12:00:00+00:00"
 
 
-class TestNewInRotationCriteria:
-    def test_qualifies_with_sufficient_listens_and_days(self):
-        # 5 listens across 3 distinct days, first listen 15 days ago
-        dates = [days_ago(15), days_ago(10), days_ago(8), days_ago(5), days_ago(2)]
-        df = make_listens("track-1", dates)
-
-        first_listened = datetime.date.fromisoformat(dates[0])
-        days_since_first = (datetime.date.today() - first_listened).days
-        recent_listens = len(dates)
-        recent_days = len(set(d[:10] for d in dates))
-
-        # Thresholds
-        min_listens, min_days, lookback = 5, 3, 30
-
-        qualifies = (
-            days_since_first <= lookback
-            and recent_listens >= min_listens
-            and recent_days >= min_days
-        )
-        assert qualifies is True
-
-    def test_too_few_listens(self):
-        dates = [days_ago(10), days_ago(8), days_ago(5), days_ago(2)]  # only 4
-        first = datetime.date.fromisoformat(dates[0])
-        days_since_first = (datetime.date.today() - first).days
-        recent_listens = len(dates)
-        recent_days = len(set(d[:10] for d in dates))
-
-        qualifies = (days_since_first <= 30 and recent_listens >= 5 and recent_days >= 3)
-        assert qualifies is False
-
-    def test_too_few_distinct_days(self):
-        # 5 listens but only 2 distinct days
-        dates = [days_ago(5), days_ago(5), days_ago(5), days_ago(2), days_ago(2)]
-        first = datetime.date.fromisoformat(dates[0])
-        days_since_first = (datetime.date.today() - first).days
-        recent_listens = len(dates)
-        recent_days = len(set(d[:10] for d in dates))
-
-        qualifies = (days_since_first <= 30 and recent_listens >= 5 and recent_days >= 3)
-        assert qualifies is False
-
-    def test_first_listen_too_old(self):
-        # First listen 45 days ago — outside 30-day window
-        dates = [days_ago(45), days_ago(10), days_ago(8), days_ago(5), days_ago(2)]
-        first = datetime.date.fromisoformat(dates[0])
-        days_since_first = (datetime.date.today() - first).days
-
-        qualifies = (days_since_first <= 30)
-        assert qualifies is False
+def plays(key, ages, credit=1.0, primary=True):
+    return [{"key": key, "listened_at": at(a), "credit": credit, "primary": primary, "names": {"artist_name": key}} for a in ages]
 
 
-class TestBackInRotationCriteria:
-    def test_qualifies_with_valid_gap_and_resurgence(self):
-        inactivity_days = 35
-        recent_listens = 5
-        recent_days = 3
+def ids(ages, **over):
+    new, back = classify("track", plays("x", ages), TODAY, {**T, **over})
+    return len(new), len(back)
 
-        qualifies = (
-            inactivity_days >= 30
-            and recent_listens >= 3
-            and recent_days >= 2
-        )
-        assert qualifies is True
 
-    def test_gap_too_short(self):
-        inactivity_days = 29  # just below threshold
-        recent_listens = 5
-        recent_days = 3
+class TestNew:
+    def test_enough_plays_on_enough_days(self):
+        assert ids([15, 10, 8, 5, 2]) == (1, 0)
 
-        qualifies = (inactivity_days >= 30 and recent_listens >= 3 and recent_days >= 2)
-        assert qualifies is False
+    def test_too_few_plays_or_days(self):
+        assert ids([10, 8, 5, 2]) == (0, 0)
+        assert ids([5, 5, 5, 2, 2]) == (0, 0)
 
-    def test_insufficient_resurgence_listens(self):
-        inactivity_days = 35
-        recent_listens = 1  # only one listen after return
-        recent_days = 1
+    def test_heard_before_the_window_is_not_new(self):
+        assert ids([45, 25, 10, 8, 5, 2]) == (0, 0)
 
-        qualifies = (inactivity_days >= 30 and recent_listens >= 3 and recent_days >= 2)
-        assert qualifies is False
+
+class TestBack:
+    def test_return_after_a_long_break(self):
+        new, back = classify("track", plays("x", [90, 5, 4, 3]), TODAY, T)
+        assert new == []
+        s = back[0]
+        assert (s["inactivity_days"], s["resurgence_date"], s["recent_listens"]) == (85, "2027-02-24", 3)
+
+    def test_constantly_played_is_not_back(self):
+        # The bug: measured from today, the last play before the window is always 30+ days ago.
+        assert ids(list(range(0, 120, 2))) == (0, 0)
+
+    def test_a_short_break_across_the_window_edge_is_not_back(self):
+        assert ids([40, 20, 10, 5, 2]) == (0, 0)
+
+    def test_the_break_must_reach_the_minimum(self):
+        assert ids([39, 10, 9, 8]) == (0, 0)  # 29 days
+        assert ids([40, 10, 9, 8]) == (0, 1)  # 30 days
+
+    def test_an_old_return_is_not_repeated(self):
+        assert ids([200, 60, 45, 35, 20, 10, 5]) == (0, 0)
+
+    def test_only_plays_since_the_return_count(self):
+        assert ids([60, 28, 27, 26, 5], back_min_inactivity=20) == (0, 0)
+
+    def test_too_few_plays_since_return(self):
+        assert ids([90, 5, 4]) == (0, 0)
+        assert ids([90, 5, 5, 5]) == (0, 0)
 
 
 class TestArtistsUseWeightedCredit:
-    T = {"lookback_days": 30, "new_min_listens": 5, "new_min_days": 3,
-         "back_min_inactivity": 30, "back_min_listens": 3, "back_min_days": 2}
-    TODAY = datetime.date(2027, 3, 1)
-
-    def credits(self, key, role, credit, ages):
-        return [{"artist_key": key, "artist_name": key, "role": role, "credit": credit,
-                 "listened_at": (self.TODAY - datetime.timedelta(days=a)).isoformat() + "T12:00:00+00:00"} for a in ages]
-
     def test_a_frequent_guest_is_not_new_in_rotation(self):
         ages = [1, 2, 3, 4, 5, 6]
-        new, _ = classify_artists(self.credits("lead", "primary", 0.9, ages) + self.credits("guest", "featured", 0.1, ages), self.TODAY, self.T)
+        new, _ = classify("artist", plays("lead", ages, 0.9) + plays("guest", ages, 0.1, False), TODAY, T)
         assert [s["entity_id"] for s in new] == ["lead"]
         assert new[0]["recent_listens"] == 6  # actual plays, not the score
         assert new[0]["qualifying_criteria"]["weighted_streams"] == 5.4
 
-    def test_returning_artist_is_back_not_new(self):
-        new, back = classify_artists(self.credits("a", "primary", 1.0, [90, 5, 4, 3]), self.TODAY, self.T)
-        assert new == [] and [s["entity_id"] for s in back] == ["a"]
-        assert back[0]["inactivity_days"] == 90
+
+def listen(i, age, title="Wings", source="listenbrainz", rec=None, group=None, album="Sky"):
+    return {"id": str(i), "listened_at": at(age), "track_name": title, "artist_name": "Lead", "album_name": album,
+            "recording_mbid": rec, "release_group_mbid": group, "source": source}
+
+
+def by_type(listens):
+    return plays_by_type(listens, [{"listen_id": l["id"], "listened_at": l["listened_at"], "artist_key": "L",
+                                    "artist_name": "Lead", "role": "primary", "credit": 1.0} for l in listens])
+
+
+class TestArchive:
+    def test_an_old_favourite_from_imported_history_is_not_new(self):
+        recent = [listen(i, a, rec="r1", group="g1") for i, a in enumerate([5, 4, 3, 2, 1])]
+        assert len(classify("track", by_type(recent)["track"], TODAY, T)[0]) == 1
+        history = [listen(i + 10, a, source="spotify_history", rec="r9") for i, a in enumerate(range(6, 200, 5))]
+        p = by_type(recent + history)
+        for kind in ("track", "album", "artist"):
+            assert classify(kind, p[kind], TODAY, T) == ([], [])
+
+    def test_unmatched_and_differently_titled_plays_are_one_song(self):
+        p = by_type([listen(1, 5, rec="r1"), listen(2, 4), listen(3, 3, "WINGS (feat. Guest)")])["track"]
+        assert {x["key"] for x in p} == {"r1"}
+
+    def test_an_unmatched_song_still_counts(self):
+        p = by_type([listen(i, a) for i, a in enumerate([90, 5, 4, 3])])["track"]
+        assert [s["entity_id"] for s in classify("track", p, TODAY, T)[1]] == ["L|wings"]
+
+    def test_versions_stay_apart(self):
+        assert song_title("Wings (Live)") != song_title("Wings")
