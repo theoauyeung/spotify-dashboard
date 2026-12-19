@@ -18,6 +18,7 @@ from lib.identity import identify
 
 
 EntityType = Literal["track", "artist", "album"]
+LAST_RUN_KEY = "rotation.last_run"  # read by lib/analytics/rotation.ts
 
 
 def _return_day(days: list[datetime.date], since: datetime.date, min_gap: int) -> tuple[datetime.date, int] | None:
@@ -119,6 +120,11 @@ def run() -> dict[str, dict[str, int]]:
     db.table("rotation_snapshots").delete().eq("snapshot_date", today.isoformat()).execute()
     for i in range(0, len(snapshots), 500):
         db.table("rotation_snapshots").insert(snapshots[i:i + 500]).execute()
+    # Last, so the site keeps showing the previous run until this one is complete.
+    db.table("analytics_config").upsert({
+        "key": LAST_RUN_KEY, "value": today.isoformat(),
+        "description": "Date of the last completed rotation run (written by the daily job)",
+    }).execute()
     return result
 
 

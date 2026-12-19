@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { loadRotation } from '@/lib/analytics/rotation'
 import { createServerClient } from '@/lib/supabase/server'
 import { getColdStartStatus } from '@/lib/config/settings'
 
@@ -16,17 +17,9 @@ export async function GET() {
     }, { headers: { 'Cache-Control': 's-maxage=3600, stale-while-revalidate=86400' } })
   }
 
-  const db = createServerClient()
-  const today = new Date().toISOString().split('T')[0]
+  const { back } = await loadRotation(createServerClient())
 
-  const { data } = await db
-    .from('rotation_snapshots')
-    .select('*')
-    .eq('rotation_type', 'back')
-    .eq('snapshot_date', today)
-    .order('rank', { ascending: true })
-
-  return NextResponse.json({ available: true, data: data ?? [] }, {
+  return NextResponse.json({ available: true, data: back }, {
     headers: { 'Cache-Control': 's-maxage=3600, stale-while-revalidate=86400' }
   })
 }

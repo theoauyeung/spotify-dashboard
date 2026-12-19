@@ -4,6 +4,7 @@ import { denyUnlessAdmin } from '@/lib/auth'
 import { createServerClient } from '@/lib/supabase/server'
 import { getTimezone, getAnalyticsConfigNumber } from '@/lib/config/settings'
 import { getStats } from '@/lib/analytics/engine'
+import { loadRotation } from '@/lib/analytics/rotation'
 
 // Volume/issue numbering: Jan 2027 = Vol 1 Issue 1; Dec 2026 = partial intro (nulls)
 function computeVolumeAndIssue(year: number, month: number): { volume: number | null; issue_number: number | null } {
@@ -55,15 +56,7 @@ export async function POST(
   const trackOfMonth = stats.topTracks[0] ? `${stats.topTracks[0].trackName} — ${stats.topTracks[0].artistName}` : null
   const albumOfMonth = stats.topAlbums[0] ? `${stats.topAlbums[0].albumName} — ${stats.topAlbums[0].artistName}` : null
 
-  // Pull today's rotation snapshots
-  const today = now.toISOString().slice(0, 10)
-  const { data: rotationRows } = await db
-    .from('rotation_snapshots')
-    .select('*')
-    .eq('snapshot_date', today)
-
-  const newInRotation = rotationRows?.filter(r => r.rotation_type === 'new') ?? []
-  const backInRotation = rotationRows?.filter(r => r.rotation_type === 'back') ?? []
+  const { new: newInRotation, back: backInRotation } = await loadRotation(db, now)
 
   // Determine next version number
   const { data: existing } = await db

@@ -104,3 +104,26 @@ class TestArchive:
 
     def test_versions_stay_apart(self):
         assert song_title("Wings (Live)") != song_title("Wings")
+
+
+class TestRun:
+    def test_records_the_run_last_even_when_nothing_qualifies(self, monkeypatch):
+        import rotation
+        calls = []
+
+        class Table:
+            def __init__(self, name): self.name = name
+            def __getattr__(self, op):
+                def call(*args):
+                    if op in ("delete", "insert", "upsert"):
+                        calls.append((self.name, op, *args))
+                    return self
+                return call
+
+        monkeypatch.setattr(rotation, "get_client", lambda: type("Db", (), {"table": staticmethod(Table)}))
+        monkeypatch.setattr(rotation, "load_archive", lambda: ([], []))
+        monkeypatch.setattr(rotation, "get_int", lambda key, default: default)
+        rotation.run()
+        assert [c[:2] for c in calls] == [("rotation_snapshots", "delete"), ("analytics_config", "upsert")]
+        assert calls[-1][2]["key"] == "rotation.last_run"
+        assert calls[-1][2]["value"] == datetime.date.today().isoformat()
