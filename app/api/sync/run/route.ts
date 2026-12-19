@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server'
 import { revalidatePath } from 'next/cache'
-import { denyUnlessAdmin } from '@/lib/auth'
-import { createServerClient } from '@/lib/supabase/server'
-import { ingestBatch } from '@/lib/listenbrainz/ingest'
-import { fetchListens, delay } from '@/lib/listenbrainz/client'
+import { denyUnlessAdmin } from '@/app/auth'
+import { createServerClient } from '@/data/database/server'
+import { ingestBatch } from '@/data/listenbrainz/ingest'
+import { fetchListens, delay } from '@/data/listenbrainz/client'
 
 const TRACKING_START_TS = 1797235200  // Dec 14 2026 00:00 UTC
 const OVERLAP_SECONDS = 7 * 24 * 60 * 60  // 7-day rolling overlap

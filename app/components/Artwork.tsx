@@ -2,13 +2,13 @@
 
 import Image from 'next/image'
 import { useEffect, useState, type CSSProperties } from 'react'
-import { isOptimizableImageUrl, normalizeImageUrl } from '@/lib/artwork/hosts'
+import { isOptimizableImageUrl, normalizeImageUrl } from '@/data/artwork/hosts'
 
 /**
  * Every artist photo, album cover and track thumbnail renders through here.
  *
  * Load ladder — a broken-image icon is never shown:
- *   1. Next image optimizer (when the host is allowlisted in lib/artwork/hosts.ts)
+ *   1. Next image optimizer (when the host is allowlisted in data/artwork/hosts.ts)
  *   2. The original source URL, unoptimized (covers optimizer 4xx/quota errors
  *      and hosts we have not allowlisted yet)
  *   3. Editorial placeholder: artist monogram, or record glyph for releases

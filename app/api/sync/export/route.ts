@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
-import { denyUnlessAdmin } from '@/lib/auth'
-import { createServerClient } from '@/lib/supabase/server'
-import { runBulkExport } from '@/lib/listenbrainz/export'
+import { denyUnlessAdmin } from '@/app/auth'
+import { createServerClient } from '@/data/database/server'
+import { runBulkExport } from '@/data/listenbrainz/export'
 
 export async function POST(req: Request) {
   const denied = denyUnlessAdmin(req)

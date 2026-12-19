@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getStats } from '@/lib/analytics/engine'
-import { getCurrentYear, getCurrentMonth, getCurrentWeek, isYearlyComingSoon, navigatePeriod } from '@/lib/analytics/periods'
-import { getTimezone } from '@/lib/config/settings'
+import { getStats } from '@/analytics/site/engine'
+import { getCurrentYear, getCurrentMonth, getCurrentWeek, isYearlyComingSoon, navigatePeriod } from '@/analytics/site/periods'
+import { getTimezone } from '@/data/database/settings'
 
 export async function GET(
   req: NextRequest,

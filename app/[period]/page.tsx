@@ -3,12 +3,12 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { Artwork } from '../components/Artwork'
-import { ListeningCalendar } from '../components/ListeningCalendar'
-import type { StatsResponse, TopArtist, TopAlbum, TopTrack } from '@/lib/analytics/types'
-import { isHistoryFile, toBatches } from '@/lib/spotify/history'
-import type { ImportBatchResult, SpotifyHistoryRecord } from '@/lib/spotify/types'
-import { displayTitle, fullTitleHint } from '@/lib/display/titles'
+import { Artwork } from '@/app/components/Artwork'
+import { ListeningCalendar } from '@/app/components/ListeningCalendar'
+import type { StatsResponse, TopArtist, TopAlbum, TopTrack } from '@/analytics/site/types'
+import { isHistoryFile, toBatches } from '@/data/spotify/history'
+import type { ImportBatchResult, SpotifyHistoryRecord } from '@/data/spotify/types'
+import { displayTitle, fullTitleHint } from '@/app/components/titles'
 
 // The approved editorial design ("The Monthly Edit" mockup, 2026-12-17).
 // Palette, type and spacing follow that mockup; see DESIGN.md.
@@ -326,7 +326,7 @@ export default function DashboardPage() {
     }
   }
 
-  // The files are read here and sent in small batches; see lib/spotify/history.ts.
+  // The files are read here and sent in small batches; see data/spotify/history.ts.
   const importSpotify = async () => {
     if (!spotifyFiles?.length) return
     setImporting(true)

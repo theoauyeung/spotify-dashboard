@@ -51,19 +51,19 @@ jobs:
 
       - name: Run all stages
         if: ${{ github.event.inputs.stage == 'all' || github.event_name == 'schedule' }}
-        run: npx tsx --tsconfig tsconfig.workers.json scripts/workers/orchestrate.ts
+        run: npx tsx --tsconfig tsconfig.workers.json data/jobs/orchestrate.ts
 
       - name: Run ingestion only
         if: ${{ github.event.inputs.stage == 'ingest' }}
-        run: npx tsx --tsconfig tsconfig.workers.json scripts/workers/ingest.ts
+        run: npx tsx --tsconfig tsconfig.workers.json data/jobs/ingest.ts
 
       - name: Run reconciliation only
         if: ${{ github.event.inputs.stage == 'reconcile' }}
-        run: npx tsx --tsconfig tsconfig.workers.json scripts/workers/reconcile.ts --mode=full
+        run: npx tsx --tsconfig tsconfig.workers.json data/jobs/reconcile.ts --mode=full
 
       - name: Run enrichment only
         if: ${{ github.event.inputs.stage == 'enrich' }}
-        run: npx tsx --tsconfig tsconfig.workers.json scripts/workers/enrich.ts --max-jobs=500
+        run: npx tsx --tsconfig tsconfig.workers.json data/jobs/enrich.ts --max-jobs=500
 
       - name: Upload logs on failure
         if: failure()

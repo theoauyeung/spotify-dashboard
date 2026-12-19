@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
-import { denyUnlessAdmin } from '@/lib/auth'
-import { createServerClient } from '@/lib/supabase/server'
-import { getColdStartStatus } from '@/lib/config/settings'
+import { denyUnlessAdmin } from '@/app/auth'
+import { createServerClient } from '@/data/database/server'
+import { getColdStartStatus } from '@/data/database/settings'
 
 export async function GET() {
   const coldStart = await getColdStartStatus()

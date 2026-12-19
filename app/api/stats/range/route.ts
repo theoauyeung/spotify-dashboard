@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getStats } from '@/lib/analytics/engine'
-import { getTimezone } from '@/lib/config/settings'
-import type { Period } from '@/lib/analytics/periods'
+import { getStats } from '@/analytics/site/engine'
+import { getTimezone } from '@/data/database/settings'
+import type { Period } from '@/analytics/site/periods'
 
 export async function GET(req: NextRequest) {
   const { searchParams } = req.nextUrl

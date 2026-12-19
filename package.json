@@ -9,7 +9,7 @@
     "lint": "next lint",
     "test": "vitest",
     "test:run": "vitest run",
-    "privacy-check": "bash scripts/privacy-check.sh"
+    "privacy-check": "bash .github/privacy-check.sh"
   },
   "dependencies": {
     "@supabase/ssr": "^0.5.2",

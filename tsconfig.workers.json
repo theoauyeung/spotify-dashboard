@@ -15,6 +15,6 @@
       "@/*": ["./*"]
     }
   },
-  "include": ["scripts/workers/**/*.ts", "lib/**/*.ts", "tests/**/*.ts"],
+  "include": ["data/**/*.ts", "analytics/**/*.ts"],
   "exclude": ["node_modules", ".next"]
 }

@@ -4,7 +4,7 @@ Tay Music DB reports **estimated listening time**, not measured playback.
 Spotify sends each play to ListenBrainz with the moment it was logged, but not
 how long the track actually ran. Every minute figure on the dashboard (the
 headline, the rankings, the Listening Calendar) comes from the same per-play
-estimate in `lib/analytics/listening-time.ts`.
+estimate in `analytics/site/listening-time.ts`.
 
 ## The per-play estimate
 
@@ -56,8 +56,8 @@ and how many plays were cut short.
 - **The artist count** is artists heard as a main artist. Those met only as guests are
   counted separately.
 - **Stored data is untouched.** Roles and weights are worked out when statistics are
-  computed (`lib/analytics/attribution.ts`, mirrored for rotation and eras in
-  `analytics/lib/attribution.py`).
+  computed (`analytics/site/attribution.ts`, mirrored for rotation and eras in
+  `analytics/models/lib/attribution.py`).
 - **The Listening Calendar** assigns each play to the local calendar day it was
   logged on (in the archive timezone, America/Los_Angeles by default), and rounds
   each week's or day's minutes so the buckets add up exactly to the headline.

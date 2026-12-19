@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { revalidatePath } from 'next/cache'
-import { denyUnlessAdmin } from '@/lib/auth'
-import { finishImport, importBatch, ImportRefused, parseBatch } from '@/lib/spotify/import'
+import { denyUnlessAdmin } from '@/app/auth'
+import { finishImport, importBatch, ImportRefused, parseBatch } from '@/data/spotify/import'
 
 export const maxDuration = 300
 

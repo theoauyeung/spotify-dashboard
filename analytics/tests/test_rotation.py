@@ -2,7 +2,7 @@
 import datetime
 import os
 import sys
-sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "models"))
 
 from lib.identity import song_title
 from rotation import classify, plays_by_type

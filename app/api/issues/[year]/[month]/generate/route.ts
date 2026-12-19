@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { fromZonedTime } from 'date-fns-tz'
-import { denyUnlessAdmin } from '@/lib/auth'
-import { createServerClient } from '@/lib/supabase/server'
-import { getTimezone, getAnalyticsConfigNumber } from '@/lib/config/settings'
-import { getStats } from '@/lib/analytics/engine'
-import { loadRotation } from '@/lib/analytics/rotation'
+import { denyUnlessAdmin } from '@/app/auth'
+import { createServerClient } from '@/data/database/server'
+import { getTimezone, getAnalyticsConfigNumber } from '@/data/database/settings'
+import { getStats } from '@/analytics/site/engine'
+import { loadRotation } from '@/analytics/site/rotation'
 
 // Volume/issue numbering: Jan 2027 = Vol 1 Issue 1; Dec 2026 = partial intro (nulls)
 function computeVolumeAndIssue(year: number, month: number): { volume: number | null; issue_number: number | null } {

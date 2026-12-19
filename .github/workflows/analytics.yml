@@ -25,15 +25,15 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
-          cache-dependency-path: analytics/requirements.txt
+          cache-dependency-path: analytics/models/requirements.txt
 
       - name: Install dependencies
         run: pip install -r requirements.txt
-        working-directory: analytics
+        working-directory: analytics/models
 
       - name: Run rotation classification
         run: python rotation.py
-        working-directory: analytics
+        working-directory: analytics/models
         env:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -51,15 +51,15 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
-          cache-dependency-path: analytics/requirements.txt
+          cache-dependency-path: analytics/models/requirements.txt
 
       - name: Install dependencies
         run: pip install -r requirements.txt
-        working-directory: analytics
+        working-directory: analytics/models
 
       - name: Run era detection
         run: python eras.py
-        working-directory: analytics
+        working-directory: analytics/models
         env:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -75,12 +75,12 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
-          cache-dependency-path: analytics/requirements.txt
+          cache-dependency-path: analytics/models/requirements.txt
 
       - name: Install dependencies
         run: pip install -r requirements.txt
-        working-directory: analytics
+        working-directory: analytics/models
 
       - name: Run tests
-        run: pytest tests/ -v
-        working-directory: analytics
+        run: pytest ../tests/ -v
+        working-directory: analytics/models

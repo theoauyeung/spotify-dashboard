@@ -240,7 +240,7 @@ def compute_era_boundaries(distributions: np.ndarray, penalty: float, min_segmen
     return breakpoints[:-1]  # last element is always n (end of series)
 ```
 
-The `rbf` cost model approximates Gaussian cost on the distribution space. For the final implementation, a custom cost class using JSD directly will be evaluated in the exploration notebooks before being promoted to `analytics/eras.py`.
+The `rbf` cost model approximates Gaussian cost on the distribution space. For the final implementation, a custom cost class using JSD directly will be evaluated in the exploration notebooks before being promoted to `analytics/models/eras.py`.
 
 ---
 

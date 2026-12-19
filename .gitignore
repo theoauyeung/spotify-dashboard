@@ -1,9 +1,9 @@
 # Dependencies
 node_modules/
-analytics/.venv/
-analytics/__pycache__/
-analytics/**/__pycache__/
-analytics/**/*.pyc
+analytics/**/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
 
 # Next.js
 .next/
@@ -13,7 +13,7 @@ out/
 .env
 .env.local
 .env.*.local
-analytics/.env
+analytics/**/.env
 
 # Vercel
 .vercel/
@@ -24,9 +24,6 @@ coverage/
 # OS
 .DS_Store
 Thumbs.db
-
-# Supabase CLI temp files
-supabase/.temp/
 
 # Internal planning docs
 docs/superpowers/
@@ -67,3 +64,6 @@ tsconfig.tsbuildinfo
 # Local Claude Code session files (handoff notes, local settings)
 .claude/HANDOFF.md
 .claude/settings.local.json
+
+# Local link for the Supabase CLI (see README)
+/supabase/

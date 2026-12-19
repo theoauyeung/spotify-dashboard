@@ -1,0 +1,133 @@
+"""
+New in Rotation and Back in Rotation classification.
+
+Songs, artists and albums are classified by one rule, straight from the plays in
+`listens`, imported Spotify history included. Artists use role-weighted credits
+(lib/attribution.py), so a guest spot is not a play of the artist's own music.
+Writes to rotation_snapshots. Runs after each daily pipeline (analytics.yml).
+"""
+from __future__ import annotations
+
+import datetime
+from typing import Literal
+
+from lib.attribution import load_archive
+from lib.config import get_int
+from lib.db import get_client
+from lib.identity import identify
+
+
+EntityType = Literal["track", "artist", "album"]
+LAST_RUN_KEY = "rotation.last_run"  # read by analytics/site/rotation.ts
+
+
+def _return_day(days: list[datetime.date], since: datetime.date, min_gap: int) -> tuple[datetime.date, int] | None:
+    """The latest day in the window that followed a break of at least `min_gap`
+    days, and the length of that break. `days`: sorted, distinct."""
+    for before, day in reversed(list(zip(days, days[1:]))):
+        if day < since:
+            return None
+        if (day - before).days >= min_gap:
+            return day, (day - before).days
+    return None
+
+
+def classify(entity_type: EntityType, plays: list[dict], today: datetime.date, t: dict) -> tuple[list[dict], list[dict]]:
+    """New / back in rotation. `plays`: key, listened_at, credit, primary, names.
+
+    New: first ever play inside the window. Back: returned inside the window after
+    a long enough break, counting only plays since the return. The listen
+    thresholds apply to weighted streams; recent_listens stores actual plays. For
+    artists any credited appearance, guest spots included, counts as having heard
+    them, so it also ends a break.
+    """
+    since = today - datetime.timedelta(days=t["lookback_days"])
+    by_key: dict[str, list[dict]] = {}
+    for p in plays:
+        by_key.setdefault(p["key"], []).append({**p, "day": datetime.date.fromisoformat(str(p["listened_at"])[:10])})
+
+    new, back = [], []
+    for key, rows in by_key.items():
+        days = sorted({r["day"] for r in rows})
+        if days[0] >= since:
+            kind, start, gap = "new", days[0], None
+        else:
+            found = _return_day(days, since, t["back_min_inactivity"])
+            if not found:
+                continue
+            kind, (start, gap) = "back", found
+        recent = [r for r in rows if r["day"] >= start]
+        score = round(sum(r["credit"] for r in recent), 6)
+        distinct = len({r["day"] for r in recent})
+        if score < t[f"{kind}_min_listens"] or distinct < t[f"{kind}_min_days"]:
+            continue
+        criteria = (
+            {"min_listens": t["new_min_listens"], "min_days": t["new_min_days"], "lookback_days": t["lookback_days"]}
+            if kind == "new" else
+            {"min_inactivity_days": t["back_min_inactivity"], "min_resurgence_listens": t["back_min_listens"],
+             "min_resurgence_days": t["back_min_days"]}
+        )
+        (new if kind == "new" else back).append({
+            "snapshot_date": today.isoformat(), "rotation_type": kind, "entity_type": entity_type, "entity_id": key,
+            "recent_listens": len(recent), "distinct_days": distinct, "inactivity_days": gap,
+            "resurgence_date": start.isoformat() if kind == "back" else None,
+            "qualifying_criteria": {**criteria, **max(rows, key=lambda r: str(r["listened_at"]))["names"],
+                                    "weighted_streams": round(score, 2), "primary_listens": sum(r["primary"] for r in recent)},
+        })
+    for group in (new, back):
+        group.sort(key=lambda s: (-s["qualifying_criteria"]["weighted_streams"], s["entity_id"]))
+        for i, s in enumerate(group):
+            s["rank"] = i + 1
+    return new, back
+
+
+def plays_by_type(listens: list[dict], credits: list[dict]) -> dict[str, list[dict]]:
+    """The archive as plays of songs, artists and albums, ready for classify()."""
+    def whole(l: dict, key: str, names: dict) -> dict:
+        return {"key": key, "listened_at": l["listened_at"], "credit": 1.0, "primary": True, "names": names}
+
+    identified = identify(listens, credits)
+    return {
+        "track": [whole(l, l["song_key"], {"track_name": l["track_name"], "artist_name": l["artist_name"]}) for l in identified],
+        "album": [whole(l, l["album_key"], {"album_name": l["album_name"], "artist_name": l["artist_name"]})
+                  for l in identified if l["album_key"]],
+        "artist": [{"key": c["artist_key"], "listened_at": c["listened_at"], "credit": c["credit"],
+                    "primary": c["role"] == "primary", "names": {"artist_name": c["artist_name"]}} for c in credits],
+    }
+
+
+def thresholds(entity_type: EntityType) -> dict:
+    return {
+        "lookback_days": get_int(f"new_in_rotation.{entity_type}.lookback_days", 30),
+        "new_min_listens": get_int(f"new_in_rotation.{entity_type}.min_listens", 5),
+        "new_min_days": get_int(f"new_in_rotation.{entity_type}.min_days", 3),
+        "back_min_inactivity": get_int("back_in_rotation.min_inactivity_days", 30),
+        "back_min_listens": get_int("back_in_rotation.min_resurgence_listens", 3),
+        "back_min_days": get_int("back_in_rotation.min_resurgence_days", 2),
+    }
+
+
+def run() -> dict[str, dict[str, int]]:
+    """Classify everything and write today's snapshots, replacing an earlier run of the same day."""
+    today = datetime.date.today()
+    plays = plays_by_type(*load_archive())
+    result, snapshots = {}, []
+    for et in ("track", "artist", "album"):
+        new, back = classify(et, plays[et], today, thresholds(et))
+        snapshots += new + back
+        result[et] = {"new": len(new), "back": len(back)}
+    db = get_client()
+    db.table("rotation_snapshots").delete().eq("snapshot_date", today.isoformat()).execute()
+    for i in range(0, len(snapshots), 500):
+        db.table("rotation_snapshots").insert(snapshots[i:i + 500]).execute()
+    # Last, so the site keeps showing the previous run until this one is complete.
+    db.table("analytics_config").upsert({
+        "key": LAST_RUN_KEY, "value": today.isoformat(),
+        "description": "Date of the last completed rotation run (written by the daily job)",
+    }).execute()
+    return result
+
+
+if __name__ == "__main__":
+    for et, r in run().items():
+        print(f"{et}: new={r['new']}, back={r['back']}")

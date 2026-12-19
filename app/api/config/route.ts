@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { denyUnlessAdmin } from '@/lib/auth'
-import { createServerClient } from '@/lib/supabase/server'
+import { denyUnlessAdmin } from '@/app/auth'
+import { createServerClient } from '@/data/database/server'
 
 export async function GET() {
   const db = createServerClient()

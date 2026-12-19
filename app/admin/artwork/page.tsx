@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import Image from 'next/image'
-import { displayAlbumName } from '@/lib/display'
+import { displayAlbumName } from '@/analytics/site/display'
 
 interface Artist {
   artist_mbid: string

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createServerClient } from '@/lib/supabase/server'
+import { createServerClient } from '@/data/database/server'
 
 function isAuthorized(req: NextRequest): boolean {
   const secret = process.env.ADMIN_SECRET

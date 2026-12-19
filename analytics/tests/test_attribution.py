@@ -1,9 +1,9 @@
-"""Runs the cases shared with the TypeScript implementation (tests/attribution.test.ts)."""
+"""Runs the cases shared with the TypeScript implementation (analytics/tests/attribution.test.ts)."""
 import json
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "models"))
 
 import pandas as pd
 import pytest
@@ -11,7 +11,7 @@ import pytest
 from eras import compute_era_stats
 from lib.attribution import DEFAULT_CONFIG, Catalogue, Evidence, attribute_listens, credit_weights, parse_config, resolve_roles
 
-FIXTURE = os.path.join(os.path.dirname(__file__), "..", "..", "tests", "fixtures", "attribution-cases.json")
+FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "attribution-cases.json")
 with open(FIXTURE, encoding="utf-8") as f:
     CASES = json.load(f)["cases"]
 

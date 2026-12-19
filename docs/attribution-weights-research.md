@@ -1,6 +1,6 @@
 # Estimating Spotify's artist weights
 
-**Status:** design and skeleton (`analytics/fit_attribution.py`). Waiting for data.
+**Status:** design and skeleton (`analytics/models/fit_attribution.py`). Waiting for data.
 The dashboard uses provisional weights (80% main artists, 20% guests) until then.
 
 ## Question

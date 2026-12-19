@@ -11,7 +11,7 @@
 ## Global Constraints
 
 - No paid APIs or Spotify API dependencies. All MusicBrainz lookups use the free WS2 API.
-- User-Agent on all MB requests: `TayMusicDB/0.1 (theoauyeung@gmail.com)`
+- User-Agent on all MB requests: `TayMusicDB/0.1 (https://tay-music-db.vercel.app)`
 - MusicBrainz rate limit: 1 request per second minimum. Respect `Retry-After` on 503s.
 - `display_name_override` on any entity is never overwritten by automation. Protected like `photo_source = 'manual'`.
 - Backfill must be idempotent: re-running must not change the total canonical listening event count or alter any existing manual override.

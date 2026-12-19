@@ -26,33 +26,30 @@ A personal music analytics system built on ListenBrainz listening history (conne
 ## Project structure
 
 ```
-app/                    Next.js dashboard and all API routes
-  [period]/page.tsx     Dashboard UI (yearly/monthly/weekly)
-  api/
-    stats/              Period stats endpoints
-    rotation/           New/back in rotation
-    eras/               Musical eras
-    issues/             Monthly issue generation
-    sync/               Data ingestion triggers
-    config/             Settings management
+app/                    The UI
+  [period]/page.tsx     Dashboard (yearly/monthly/weekly)
+  admin/                Artwork admin page
+  components/           Shared page components
+  api/                  API routes: stats, rotation, eras, issues, sync, config
+  auth.ts               Admin password check for write routes
+  tests/
 
-lib/
-  listenbrainz/         API client, incremental sync, bulk export, normalization
+data/                   Collection and storage
+  listenbrainz/         API client, ingestion, duplicate handling, bulk export
   spotify/              Extended Streaming History import
-  musicbrainz/          Metadata enrichment (tracks, artists, artwork)
-  analytics/            Stats engine, period boundaries, entity summaries
-  config/               App settings and analytics config helpers
-  supabase/             DB client and type definitions
+  musicbrainz/          Artist, album and guest-artist lookups
+  artwork/              Deezer and iTunes images, allowed image hosts
+  jobs/                 Daily pipeline (orchestrate.ts); tools/ has one-off scripts
+  database/             Supabase connection, settings, types, migrations/
+  tests/
 
-analytics/              Python analytics layer
-  rotation.py           New/back in rotation classification
-  eras.py               PELT-based era detection
-  lib/                  Shared DB client and config helpers
-  tests/                pytest test suite
+analytics/              The numbers
+  site/                 TypeScript: stats engine, rankings, calendar, artist credits
+  models/               Python: rotation, eras, artist-weight estimator
+  tests/                Both languages, with shared test cases
 
-tests/                  TypeScript (Vitest) test suite
-supabase/migrations/    PostgreSQL schema (5 migration files)
-.github/workflows/      GitHub Actions — rotation (daily), era detection (weekly)
+docs/                   Methodology, research, design, brand/ (logo drafts)
+.github/                Workflows (daily pipeline, analytics, privacy check)
 ```
 
 ---
@@ -94,7 +91,7 @@ Spotify history spanning ≥ 3 months immediately unlocks rotation and era featu
 
 ## Analytics models
 
-### Rotation classification (`analytics/rotation.py`)
+### Rotation classification (`analytics/models/rotation.py`)
 
 Runs daily via GitHub Actions. For each entity type (track / artist / album):
 
@@ -105,7 +102,7 @@ Both read the plays themselves, imported Spotify history included. The features 
 
 All thresholds live in the `analytics_config` table, not hardcoded.
 
-### Era detection (`analytics/eras.py`)
+### Era detection (`analytics/models/eras.py`)
 
 Runs weekly via GitHub Actions. Pipeline:
 
@@ -134,6 +131,7 @@ Go to [supabase.com](https://supabase.com) → New project. Then run the migrati
 
 ```bash
 # Install Supabase CLI, then:
+mkdir -p supabase && ln -s ../data/database/migrations supabase/migrations   # the CLI looks here; not committed
 supabase link --project-ref <your-project-ref>
 supabase db push --remote --yes
 ```
@@ -155,7 +153,7 @@ Your ListenBrainz token is at listenbrainz.org/profile/.
 ### 4. Python analytics environment
 
 ```bash
-cd analytics
+cd analytics/models
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -179,7 +177,7 @@ npm run dev
 ## Running the models
 
 ```bash
-cd analytics && source .venv/bin/activate
+cd analytics/models && source .venv/bin/activate
 
 # Rotation classification
 python rotation.py
@@ -197,7 +195,7 @@ python eras.py
 npm run test:run
 
 # Python tests
-cd analytics && pytest tests/ -v
+cd analytics/models && pytest ../tests/ -v
 ```
 
 ---
